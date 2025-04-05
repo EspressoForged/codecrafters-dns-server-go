@@ -40,7 +40,11 @@ func main() {
 		fmt.Printf("Received %d bytes from %s: %s\n", size, source, receivedData)
 
 		// Create an empty response
-		response := []byte{}
+		// response := []byte{}
+		response := make([]byte, 12)
+		response[0] = 0x04
+		response[1] = 0xd2
+		response[2] = 0x80
 
 		_, err = udpConn.WriteToUDP(response, source)
 		if err != nil {
