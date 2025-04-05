@@ -6,7 +6,7 @@ import (
 )
 
 // Ensures gofmt doesn't remove the "net" import in stage 1 (feel free to remove this!)
-var _ = net.ListenUDP
+// var _ = net.ListenUDP
 
 func main() {
 	// You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -38,6 +38,9 @@ func main() {
 
 		receivedData := string(buf[:size])
 		fmt.Printf("Received %d bytes from %s: %s\n", size, source, receivedData)
+
+		// var domain_buf_len = 0
+		// var index = 12
 
 		// Create an empty response
 		// response := []byte{}
