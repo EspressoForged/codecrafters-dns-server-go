@@ -5,8 +5,20 @@ import (
 	"net"
 )
 
-// Ensures gofmt doesn't remove the "net" import in stage 1 (feel free to remove this!)
-// var _ = net.ListenUDP
+func readDomainNames(request []byte) [][]byte {
+	labels := make([][]byte, 0)
+	i := 12
+	label := make([]byte, 0)
+	for {
+		label = append(label, request[i])
+		if request[i] == 0x00 {
+			break
+		}
+		i++
+	}
+	labels = append(labels, label)
+	return labels
+}
 
 func main() {
 	// You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -39,11 +51,8 @@ func main() {
 		receivedData := string(buf[:size])
 		fmt.Printf("Received %d bytes from %s: %s\n", size, source, receivedData)
 
-		// var domain_buf_len = 0
-		// var index = 12
-
-		// Create an empty response
-		// response := []byte{}
+		// read qnames
+		domain_names := readDomainNames(buf)
 
 		/*
 			packet header
@@ -77,39 +86,46 @@ func main() {
 		/*
 			question section
 		*/
+		domain_name_len := len(domain_names[0])
+		question := make([]byte, domain_name_len+4)
 		// name
-		question := []byte("\x0ccodecrafters\x02io\x00")
+		for i := 0; i < domain_name_len; i++ {
+			question[i] = domain_names[0][i]
+		}
 		// type
-		question = append(question, 0x00)
-		question = append(question, 0x01)
+		question[domain_name_len] = 0x00
+		question[domain_name_len+1] = 0x01
 		// class
-		question = append(question, 0x00)
-		question = append(question, 0x01)
+		question[domain_name_len+2] = 0x00
+		question[domain_name_len+3] = 0x01
 
 		/*
 			answer section
 		*/
+		answer := make([]byte, domain_name_len+14)
 		// name
-		answer := []byte("\x0ccodecrafters\x02io\x00")
+		for i := 0; i < domain_name_len; i++ {
+			answer[i] = domain_names[0][i]
+		}
 		// type
-		answer = append(answer, 0x00)
-		answer = append(answer, 0x01)
+		answer[domain_name_len] = 0x00
+		answer[domain_name_len+1] = 0x01
 		// class
-		answer = append(answer, 0x00)
-		answer = append(answer, 0x01)
+		answer[domain_name_len+2] = 0x00
+		answer[domain_name_len+3] = 0x01
 		// ttl
-		answer = append(answer, 0x00)
-		answer = append(answer, 0x00)
-		answer = append(answer, 0x00)
-		answer = append(answer, 0x17)
+		answer[domain_name_len+4] = 0x00
+		answer[domain_name_len+5] = 0x00
+		answer[domain_name_len+6] = 0x00
+		answer[domain_name_len+7] = 0x17
 		// length
-		answer = append(answer, 0x00)
-		answer = append(answer, 0x04)
+		answer[domain_name_len+8] = 0x00
+		answer[domain_name_len+9] = 0x04
 		// data
-		answer = append(answer, 0x08)
-		answer = append(answer, 0x08)
-		answer = append(answer, 0x08)
-		answer = append(answer, 0x08)
+		answer[domain_name_len+10] = 0x08
+		answer[domain_name_len+11] = 0x08
+		answer[domain_name_len+12] = 0x08
+		answer[domain_name_len+13] = 0x08
 
 		response := append(append(header, question...), answer...)
 
