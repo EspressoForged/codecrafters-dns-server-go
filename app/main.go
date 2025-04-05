@@ -41,31 +41,43 @@ func main() {
 
 		// Create an empty response
 		// response := []byte{}
-		response := make([]byte, 12)
 
+		/*
+			packet header
+		*/
+		header := make([]byte, 12)
 		// packet identifier
-		response[0] = buf[0]
-		response[1] = buf[1]
-
+		header[0] = buf[0]
+		header[1] = buf[1]
 		// codes
-		response[2] = 0x80
-		response[3] = 0x00
-
+		header[2] = 0x80
+		header[3] = 0x00
 		// qdcount
-		response[4] = 0x00
-		response[5] = 0x01
-
+		header[4] = 0x00
+		header[5] = 0x01
 		// ancount
-		response[6] = 0x00
-		response[7] = 0x00
-
+		header[6] = 0x00
+		header[7] = 0x00
 		// nscount
-		response[8] = 0x00
-		response[9] = 0x00
-
+		header[8] = 0x00
+		header[9] = 0x00
 		// arcount
-		response[10] = 0x00
-		response[11] = 0x00
+		header[10] = 0x00
+		header[11] = 0x00
+
+		/*
+			question section
+		*/
+		// name
+		question := []byte("\x0ccodecrafters\x02io\x00")
+		// type
+		question = append(question, 0x00)
+		question = append(question, 0x01)
+		// class
+		question = append(question, 0x00)
+		question = append(question, 0x01)
+
+		response := append(header, question...)
 
 		_, err = udpConn.WriteToUDP(response, source)
 		if err != nil {
