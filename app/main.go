@@ -42,9 +42,30 @@ func main() {
 		// Create an empty response
 		// response := []byte{}
 		response := make([]byte, 12)
-		response[0] = 0x04
-		response[1] = 0xd2
+
+		// packet identifier
+		response[0] = buf[0]
+		response[1] = buf[1]
+
+		// codes
 		response[2] = 0x80
+		response[3] = 0x00
+
+		// qdcount
+		response[4] = 0x00
+		response[5] = 0x01
+
+		// ancount
+		response[6] = 0x00
+		response[7] = 0x00
+
+		// nscount
+		response[8] = 0x00
+		response[9] = 0x00
+
+		// arcount
+		response[10] = 0x00
+		response[11] = 0x00
 
 		_, err = udpConn.WriteToUDP(response, source)
 		if err != nil {
