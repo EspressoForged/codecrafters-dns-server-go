@@ -57,7 +57,7 @@ func main() {
 		header[5] = 0x01
 		// ancount
 		header[6] = 0x00
-		header[7] = 0x00
+		header[7] = 0x01
 		// nscount
 		header[8] = 0x00
 		header[9] = 0x00
@@ -77,7 +77,32 @@ func main() {
 		question = append(question, 0x00)
 		question = append(question, 0x01)
 
-		response := append(header, question...)
+		/*
+			answer section
+		*/
+		// name
+		answer := []byte("\x0ccodecrafters\x02io\x00")
+		// type
+		answer = append(answer, 0x00)
+		answer = append(answer, 0x01)
+		// class
+		answer = append(answer, 0x00)
+		answer = append(answer, 0x01)
+		// ttl
+		answer = append(answer, 0x00)
+		answer = append(answer, 0x00)
+		answer = append(answer, 0x00)
+		answer = append(answer, 0x17)
+		// length
+		answer = append(answer, 0x00)
+		answer = append(answer, 0x04)
+		// data
+		answer = append(answer, 0x08)
+		answer = append(answer, 0x08)
+		answer = append(answer, 0x08)
+		answer = append(answer, 0x08)
+
+		response := append(append(header, question...), answer...)
 
 		_, err = udpConn.WriteToUDP(response, source)
 		if err != nil {
