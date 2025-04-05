@@ -50,8 +50,14 @@ func main() {
 		header[0] = buf[0]
 		header[1] = buf[1]
 		// codes
-		header[2] = 0x80
-		header[3] = 0x00
+		//// QR
+		header[2] = buf[2] | 0x80
+		//// rcode
+		if buf[2]&0x78 != 0 {
+			header[3] = 0x04
+		} else {
+			header[3] = 0x00
+		}
 		// qdcount
 		header[4] = 0x00
 		header[5] = 0x01
