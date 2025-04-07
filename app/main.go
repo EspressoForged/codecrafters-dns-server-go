@@ -5,10 +5,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 )
 
 const HEADER_SIZE uint16 = 12
+const UDP_ADDRESS string = "127.0.0.1:2053"
 
 type DNSHeader struct {
 	ID      uint16
@@ -107,6 +109,43 @@ type DNSResponse struct {
 	ResourceRecords []DNSResourceRecord
 }
 
+func parseResponse(response []byte) DNSResponse {
+	header := parseHeader(response)
+	questions := parseQuestions(response, header.QDCOUNT)
+	resourceRecords := parseResourceRecords(response, header.QDCOUNT, header.ANCOUNT)
+	parsedResponse := DNSResponse{
+		Header:          header,
+		Questions:       questions,
+		ResourceRecords: resourceRecords,
+	}
+	return parsedResponse
+}
+
+func parseResourceRecords(buffer []byte, numQuestions uint16, numResourceRecords uint16) []DNSResourceRecord {
+	resourceRecords := []DNSResourceRecord{}
+	offset := HEADER_SIZE
+	for i := uint16(0); i < numQuestions; i++ {
+		length := uint16(bytes.Index(buffer[offset:], []byte{0}))
+		offset += length + 5
+	}
+
+	for i := uint16(0); i < numResourceRecords; i++ {
+		length := uint16(bytes.Index(buffer[offset:], []byte{0}))
+		resourceRecord := DNSResourceRecord{Name: "", Type: 0, Class: 0, TTL: 0, RDLength: 0, RData: []byte{}}
+		resourceRecord.Name = parseDomainName(buffer[offset:offset+length+1], buffer)
+		offset += length + 1
+		resourceRecord.Type = binary.BigEndian.Uint16(buffer[offset : offset+2])
+		resourceRecord.Class = binary.BigEndian.Uint16(buffer[offset+2 : offset+4])
+		resourceRecord.TTL = binary.BigEndian.Uint32(buffer[offset+4 : offset+8])
+		resourceRecord.RDLength = binary.BigEndian.Uint16(buffer[offset+8 : offset+10])
+		resourceRecord.RData = buffer[offset+10 : offset+10+resourceRecord.RDLength]
+		resourceRecords = append(resourceRecords, resourceRecord)
+		offset += 10 + resourceRecord.RDLength
+	}
+
+	return resourceRecords
+}
+
 func (message DNSResponse) serialize() []byte {
 	buffer := []byte{}
 	buffer = append(buffer, message.Header.serialize()...)
@@ -132,6 +171,15 @@ func parseRequest(request []byte) DNSRequest {
 		Questions: questions,
 	}
 	return dnsRequest
+}
+
+func (request DNSRequest) serialize() []byte {
+	buffer := []byte{}
+	buffer = append(buffer, request.Header.serialize()...)
+	for _, question := range request.Questions {
+		buffer = append(buffer, question.serialize()...)
+	}
+	return buffer
 }
 
 func parseQuestions(buffer []byte, numQuestions uint16) []DNSQuestion {
@@ -193,7 +241,7 @@ func handleRequest(request DNSRequest) DNSResponse {
 		Z:       0,
 		RCODE:   rCode,
 		QDCOUNT: request.Header.QDCOUNT,
-		ANCOUNT: uint16(len(resourceRecords)),
+		ANCOUNT: uint16(len(resourceRecords)), // request.Header.QDCOUNT?
 		NSCOUNT: request.Header.NSCOUNT,
 		ARCOUNT: request.Header.ARCOUNT,
 	}
@@ -203,6 +251,51 @@ func handleRequest(request DNSRequest) DNSResponse {
 		Questions:       request.Questions,
 		ResourceRecords: resourceRecords,
 	}
+}
+
+func handleForwardRequest(request DNSRequest, udpResolverAddr string) DNSResponse {
+	conn, err := net.Dial("udp", udpResolverAddr)
+	if err != nil {
+		fmt.Println("Failed to dial UDP resolver address:", err)
+	}
+	defer conn.Close()
+
+	resourceRecords := []DNSResourceRecord{}
+	responseBuffer := make([]byte, 512)
+	for _, question := range request.Questions {
+		forwardRequest := DNSRequest{
+			Header:    request.Header,
+			Questions: []DNSQuestion{question},
+		}
+		forwardRequest.Header.QDCOUNT = 1
+		_, err = conn.Write(forwardRequest.serialize())
+		if err != nil {
+			fmt.Println("Failed to write resolver request:", err)
+		}
+		n, err := conn.Read(responseBuffer)
+		if err != nil {
+			fmt.Println("Failed to read resolver response:", err)
+		}
+		resolverResponse := parseResponse(responseBuffer[:n])
+		// fmt.Println("Resolver response:", resolverResponse)
+		resourceRecords = append(resourceRecords, resolverResponse.ResourceRecords...)
+	}
+	var rCode uint8
+	if request.Header.OPCODE != 0 {
+		rCode = 4
+	} else {
+		rCode = 0
+	}
+
+	response := DNSResponse{
+		Header:          request.Header,
+		Questions:       request.Questions,
+		ResourceRecords: resourceRecords,
+	}
+	response.Header.QR = 1
+	response.Header.RCODE = rCode
+	response.Header.ANCOUNT = uint16(len(response.ResourceRecords))
+	return response
 }
 
 func handleQuestion(question DNSQuestion) DNSResourceRecord {
@@ -221,9 +314,21 @@ func main() {
 	// You can use print statements as follows for debugging, they'll be visible when running tests.
 	fmt.Println("Logs from your program will appear here!")
 
-	// Uncomment this block to pass the first stage
-	//
-	udpAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:2053")
+	// Get the resolver address, if specified.
+	udpResolver := ""
+	args := os.Args
+	i := 1
+	num_args := len(args)
+	for i < num_args {
+		if args[i] == "--resolver" && i < num_args-1 {
+			udpResolver = args[i+1]
+			// fmt.Println("Forwarding to:", udpResolver)
+			break
+		}
+		i++
+	}
+
+	udpAddr, err := net.ResolveUDPAddr("udp", UDP_ADDRESS)
 	if err != nil {
 		fmt.Println("Failed to resolve UDP address:", err)
 		return
@@ -249,8 +354,15 @@ func main() {
 		fmt.Printf("Received %d bytes from %s: %s\n", size, source, receivedData)
 
 		request := parseRequest([]byte(receivedData))
-		responseMessage := handleRequest(request)
-		response := responseMessage.serialize()
+		fmt.Println("request:", request)
+		var response []byte
+		if len(udpResolver) > 0 && udpResolver != UDP_ADDRESS {
+			responseMessage := handleForwardRequest(request, udpResolver)
+			response = responseMessage.serialize()
+		} else {
+			responseMessage := handleRequest(request)
+			response = responseMessage.serialize()
+		}
 
 		_, err = udpConn.WriteToUDP(response, source)
 		if err != nil {
