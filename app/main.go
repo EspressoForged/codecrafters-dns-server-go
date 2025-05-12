@@ -9,8 +9,23 @@ import (
 	"strings"
 )
 
-const HEADER_SIZE uint16 = 12
-const UDP_ADDRESS string = "127.0.0.1:2053"
+// Constants for DNS message structure and values
+const (
+	HEADER_SIZE               uint16 = 12
+	UDP_ADDRESS               string = "127.0.0.1:2053"
+	defaultBufferSize         int    = 512
+	dnsTypeA                  uint16 = 1
+	dnsClassIN                uint16 = 1
+	RCodeNoError              uint8  = 0
+	RCodeNotImplemented       uint8  = 4
+	RCodeServFail             uint8  = 2
+	defaultTTL                uint32 = 60
+	domainNameLabelTerminator byte   = 0x00
+	domainNamePointerMask     byte   = 0xC0
+)
+
+// Variable for hardcoded data (cannot be const)
+var hardcodedRData = []byte{8, 8, 8, 8}
 
 type DNSHeader struct {
 	ID      uint16
@@ -29,6 +44,7 @@ type DNSHeader struct {
 }
 
 func parseHeader(buffer []byte) DNSHeader {
+	// Note: Bitmask/shift magic numbers remain for now, potentially define later if needed
 	header := DNSHeader{
 		ID:      binary.BigEndian.Uint16(buffer[0:2]),
 		QR:      buffer[2] >> 7,
@@ -72,7 +88,7 @@ func (question DNSQuestion) serialize() []byte {
 		buffer = append(buffer, byte(len(label)))
 		buffer = append(buffer, []byte(label)...)
 	}
-	buffer = append(buffer, 0x00)
+	buffer = append(buffer, domainNameLabelTerminator) // Use constant
 	buffer = append(buffer, byte(question.Type>>8), byte(question.Type))
 	buffer = append(buffer, byte(question.Class>>8), byte(question.Class))
 	return buffer
@@ -94,7 +110,7 @@ func (rr DNSResourceRecord) serialize() []byte {
 		buffer = append(buffer, byte(len(label)))
 		buffer = append(buffer, []byte(label)...)
 	}
-	buffer = append(buffer, 0x00)
+	buffer = append(buffer, domainNameLabelTerminator) // Use constant
 	buffer = append(buffer, byte(rr.Type>>8), byte(rr.Type))
 	buffer = append(buffer, byte(rr.Class>>8), byte(rr.Class))
 	buffer = append(buffer, byte(rr.TTL>>24), byte(rr.TTL>>16), byte(rr.TTL>>8), byte(rr.TTL))
@@ -124,23 +140,24 @@ func parseResponse(response []byte) DNSResponse {
 func parseResourceRecords(buffer []byte, numQuestions uint16, numResourceRecords uint16) []DNSResourceRecord {
 	resourceRecords := []DNSResourceRecord{}
 	offset := HEADER_SIZE
+	// Note: Offset calculation 5 and 10 remain magic numbers, pending structure refactor
 	for i := uint16(0); i < numQuestions; i++ {
-		length := uint16(bytes.Index(buffer[offset:], []byte{0}))
-		offset += length + 5
+		length := uint16(bytes.Index(buffer[offset:], []byte{domainNameLabelTerminator}))
+		offset += length + 5 // name + terminator + type + class
 	}
 
 	for i := uint16(0); i < numResourceRecords; i++ {
-		length := uint16(bytes.Index(buffer[offset:], []byte{0}))
+		length := uint16(bytes.Index(buffer[offset:], []byte{domainNameLabelTerminator}))
 		resourceRecord := DNSResourceRecord{Name: "", Type: 0, Class: 0, TTL: 0, RDLength: 0, RData: []byte{}}
 		resourceRecord.Name = parseDomainName(buffer[offset:offset+length+1], buffer)
-		offset += length + 1
+		offset += length + 1 // name + terminator
 		resourceRecord.Type = binary.BigEndian.Uint16(buffer[offset : offset+2])
 		resourceRecord.Class = binary.BigEndian.Uint16(buffer[offset+2 : offset+4])
 		resourceRecord.TTL = binary.BigEndian.Uint32(buffer[offset+4 : offset+8])
 		resourceRecord.RDLength = binary.BigEndian.Uint16(buffer[offset+8 : offset+10])
 		resourceRecord.RData = buffer[offset+10 : offset+10+resourceRecord.RDLength]
 		resourceRecords = append(resourceRecords, resourceRecord)
-		offset += 10 + resourceRecord.RDLength
+		offset += 10 + resourceRecord.RDLength // type + class + ttl + rdlength + rdata length
 	}
 
 	return resourceRecords
@@ -186,11 +203,10 @@ func parseQuestions(buffer []byte, numQuestions uint16) []DNSQuestion {
 	questions := []DNSQuestion{}
 	offset := HEADER_SIZE
 	for i := uint16(0); i < numQuestions; i++ {
-		length := uint16(bytes.Index(buffer[offset:], []byte{0}))
-		// Changed variable name
+		length := uint16(bytes.Index(buffer[offset:], []byte{domainNameLabelTerminator}))
 		domainName := parseDomainName(buffer[offset:offset+length+1], buffer)
-		// Hardcoded Type=1 (A record), Class=1 (IN)
-		question := DNSQuestion{Name: domainName, Type: 1, Class: 1}
+		// Use constants for Type and Class
+		question := DNSQuestion{Name: domainName, Type: dnsTypeA, Class: dnsClassIN}
 		questions = append(questions, question)
 		offset += length + 5 // length of name + null term (1) + type (2) + class (2)
 	}
@@ -202,51 +218,35 @@ func parseDomainName(buffer []byte, source []byte) string {
 	labels := []string{}
 	for {
 		// Handle termination
-		if offset >= len(buffer) || buffer[offset] == 0 {
+		if offset >= len(buffer) || buffer[offset] == domainNameLabelTerminator { // Use constant
 			break
 		}
 		// Handle pointers
-		if buffer[offset]&0xC0 == 0xC0 {
-			// Ensure there are enough bytes for the pointer offset
+		if buffer[offset]&domainNamePointerMask == domainNamePointerMask { // Use constant
 			if offset+1 >= len(buffer) {
 				fmt.Println("Error: Malformed pointer in domain name - buffer too short")
-				break // Or return an error indication?
-			}
-			// Extract pointer offset (masking out the top two bits 0xC0)
-			ptr := int(binary.BigEndian.Uint16(buffer[offset:offset+2]) & 0x3FFF)
-			// Ensure the pointer is within the bounds of the source message
-			if ptr >= len(source) {
-				fmt.Println("Error: Pointer offset out of bounds in domain name")
-				break // Or return an error indication?
-			}
-			// Recursively parse the name at the pointer location
-			// Find the end of the name at the pointed location to avoid infinite loops if structure is complex
-			// This simple approach might fail on nested pointers within the target.
-			// A better approach would pass the full source buffer and current offset to parseDomainName recursively.
-			// For now, let's find the null terminator from the pointer start
-			endOfPointedName := bytes.Index(source[ptr:], []byte{0})
-			if endOfPointedName == -1 {
-				fmt.Println("Error: Could not find null terminator for pointed domain name")
-				// Decide how to handle, maybe return what's parsed so far or an empty string?
 				break
 			}
-			// Recursively parse the name segment pointed to
-			// Note: Passing source[ptr:ptr+endOfPointedName+1] can be problematic if that segment *also* contains pointers.
-			// A robust solution requires passing the full source buffer and the offset 'ptr' to the recursive call.
-			// Let's simplify for now and assume the pointed name is self-contained or ends simply.
-			// A safer recursive call: parseDomainName(source[ptr:], source) - but needs loop protection.
-			// For this version, let's just parse the segment directly found.
+			// Note: 0x3FFF mask remains for pointer offset extraction
+			ptr := int(binary.BigEndian.Uint16(buffer[offset:offset+2]) & 0x3FFF)
+			if ptr >= len(source) {
+				fmt.Println("Error: Pointer offset out of bounds in domain name")
+				break
+			}
+			endOfPointedName := bytes.Index(source[ptr:], []byte{domainNameLabelTerminator}) // Use constant
+			if endOfPointedName == -1 {
+				fmt.Println("Error: Could not find null terminator for pointed domain name")
+				break
+			}
 			labels = append(labels, parseDomainName(source[ptr:ptr+endOfPointedName+1], source))
-			offset += 2 // Pointers are always 2 bytes long
-			// Pointers signify the end of the name segment they are in.
+			offset += 2
 			break
 		} else {
 			// Handle labels
 			length := int(buffer[offset])
-			// Ensure the label length doesn't exceed buffer bounds
 			if offset+1+length > len(buffer) {
 				fmt.Println("Error: Malformed label in domain name - length exceeds buffer")
-				break // Or return an error indication?
+				break
 			}
 			label := string(buffer[offset+1 : offset+length+1])
 			labels = append(labels, label)
@@ -259,35 +259,42 @@ func parseDomainName(buffer []byte, source []byte) string {
 func handleRequest(request DNSRequest) DNSResponse {
 	resourceRecords := []DNSResourceRecord{}
 	for _, question := range request.Questions {
-		resourceRecords = append(resourceRecords, handleQuestion(question))
+		// Only answer questions we know how to handle (A IN)
+		if question.Type == dnsTypeA && question.Class == dnsClassIN {
+			resourceRecords = append(resourceRecords, handleQuestion(question))
+		}
+		// Implicitly ignore other question types
 	}
 
 	var rCode uint8
-	if request.Header.OPCODE != 0 {
-		rCode = 4 // Not Implemented
+	if request.Header.OPCODE != 0 { // Check if Standard Query
+		rCode = RCodeNotImplemented // Use constant
 	} else {
-		rCode = 0 // No Error
+		// Basic logic: If we didn't produce any answers for a standard query,
+		// maybe it should be NXDOMAIN? For now, stick to NoError.
+		// A real server would need more sophisticated RCODE logic.
+		rCode = RCodeNoError // Use constant
 	}
 
 	responseHeader := DNSHeader{
 		ID:      request.Header.ID,
-		QR:      1, // Response
+		QR:      1,
 		OPCODE:  request.Header.OPCODE,
-		AA:      0,                 // Not authoritative
-		TC:      0,                 // Not truncated
-		RD:      request.Header.RD, // Copy Recursion Desired from request
-		RA:      0,                 // Recursion Available - typically 0 for a basic server like this
-		Z:       0,                 // Reserved
-		RCODE:   rCode,
+		AA:      0,
+		TC:      0,
+		RD:      request.Header.RD,
+		RA:      0,
+		Z:       0,
+		RCODE:   rCode, // Use calculated RCode
 		QDCOUNT: request.Header.QDCOUNT,
-		ANCOUNT: uint16(len(resourceRecords)), // Number of answers
-		NSCOUNT: 0,                            // Typically 0 unless providing authority records
-		ARCOUNT: 0,                            // Typically 0 unless providing additional records
+		ANCOUNT: uint16(len(resourceRecords)),
+		NSCOUNT: 0,
+		ARCOUNT: 0,
 	}
 
 	return DNSResponse{
 		Header:          responseHeader,
-		Questions:       request.Questions, // Echo questions back
+		Questions:       request.Questions,
 		ResourceRecords: resourceRecords,
 	}
 }
@@ -296,12 +303,9 @@ func handleForwardRequest(request DNSRequest, udpResolverAddr string) DNSRespons
 	conn, err := net.Dial("udp", udpResolverAddr)
 	if err != nil {
 		fmt.Println("Failed to dial UDP resolver address:", err)
-		// How to return an error response? Need to construct one.
-		// For now, return an empty/default response or maybe panic?
-		// Let's craft a minimal error response (e.g., SERVFAIL)
 		errorHeader := request.Header
-		errorHeader.QR = 1    // Response
-		errorHeader.RCODE = 2 // SERVFAIL
+		errorHeader.QR = 1
+		errorHeader.RCODE = RCodeServFail // Use constant
 		errorHeader.ANCOUNT = 0
 		errorHeader.NSCOUNT = 0
 		errorHeader.ARCOUNT = 0
@@ -309,119 +313,89 @@ func handleForwardRequest(request DNSRequest, udpResolverAddr string) DNSRespons
 	}
 	defer conn.Close()
 
-	// Original code forwarded per question - let's stick to that logic for now
-	// although forwarding the whole request might be simpler if upstream supports it.
 	combinedResourceRecords := []DNSResourceRecord{}
-	responseBuffer := make([]byte, 512) // Buffer for upstream response
+	responseBuffer := make([]byte, defaultBufferSize) // Use constant
 
 	for _, question := range request.Questions {
-		// Create a new request for *just this question* to forward
 		forwardRequest := DNSRequest{
-			// Use a *copy* of the header, but potentially modify parts like ID if needed,
-			// though standard forwarders often keep the ID. Set QDCOUNT=1.
 			Header:    request.Header,
-			Questions: []DNSQuestion{question}, // Only this question
+			Questions: []DNSQuestion{question},
 		}
-		forwardRequest.Header.QDCOUNT = 1 // Only one question being forwarded
+		forwardRequest.Header.QDCOUNT = 1
 
 		_, err = conn.Write(forwardRequest.serialize())
 		if err != nil {
 			fmt.Println("Failed to write resolver request for question", question.Name, ":", err)
-			// Skip this question or return error? Let's skip for now.
 			continue
 		}
 
-		// Should ideally set a Read deadline
-		// conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		n, err := conn.Read(responseBuffer)
 		if err != nil {
 			fmt.Println("Failed to read resolver response for question", question.Name, ":", err)
-			// Skip this question or return error? Let's skip.
 			continue
 		}
 
-		// Parse the response from the upstream server for this single question
 		resolverResponse := parseResponse(responseBuffer[:n])
-		// fmt.Println("Resolver response for", question.Name, ":", resolverResponse)
-
-		// Add the answers from this response to our combined list
 		combinedResourceRecords = append(combinedResourceRecords, resolverResponse.ResourceRecords...)
-
-		// We should ideally check the RCODE from the resolverResponse here.
-		// If the first response has an error RCODE, maybe use that for the final response?
-		// The logic gets complex quickly when combining responses from multiple forwarded questions.
 	}
 
-	// Now construct the final response to the original client
 	var finalRCode uint8
-	// Simple RCODE logic: If original request OPCODE wasn't standard query, return NotImp.
-	// Otherwise, return NoError, assuming the forwarding (potentially partially) succeeded.
-	// A better approach would check RCODEs from upstream responses.
 	if request.Header.OPCODE != 0 {
-		finalRCode = 4 // Not Implemented
-	} else if len(combinedResourceRecords) == 0 && request.Header.QDCOUNT > 0 {
-		// Maybe return NXDOMAIN (3) or NoError (0) if forwarding succeeded but yielded no answers?
-		// Let's stick to NoError for simplicity, even if no records found.
-		finalRCode = 0 // No Error
+		finalRCode = RCodeNotImplemented // Use constant
 	} else {
-		finalRCode = 0 // No Error
+		// Simplified RCODE logic: Assume NoError if standard query, even if no records found
+		// A better implementation would check upstream RCODEs or return NXDOMAIN if appropriate
+		finalRCode = RCodeNoError // Use constant
 	}
 
-	// Build the final response header
 	responseHeader := DNSHeader{
-		ID:      request.Header.ID, // Use the original request ID
-		QR:      1,                 // Response
+		ID:      request.Header.ID,
+		QR:      1,
 		OPCODE:  request.Header.OPCODE,
-		AA:      0,                 // Not authoritative (answers came from upstream)
-		TC:      0,                 // Assume not truncated (simplification)
-		RD:      request.Header.RD, // Copy RD from request
-		RA:      1,                 // Recursion Available (we got answers via recursion/forwarding)
+		AA:      0,
+		TC:      0,
+		RD:      request.Header.RD,
+		RA:      1,
 		Z:       0,
-		RCODE:   finalRCode,
-		QDCOUNT: request.Header.QDCOUNT,               // Original question count
-		ANCOUNT: uint16(len(combinedResourceRecords)), // Total answers collected
-		NSCOUNT: 0,                                    // Assume no authority records from upstream (simplification)
-		ARCOUNT: 0,                                    // Assume no additional records (simplification)
+		RCODE:   finalRCode, // Use calculated RCode
+		QDCOUNT: request.Header.QDCOUNT,
+		ANCOUNT: uint16(len(combinedResourceRecords)),
+		NSCOUNT: 0,
+		ARCOUNT: 0,
 	}
 
 	return DNSResponse{
 		Header:          responseHeader,
-		Questions:       request.Questions, // Echo original questions
+		Questions:       request.Questions,
 		ResourceRecords: combinedResourceRecords,
 	}
 }
 
-// handleQuestion provides a hardcoded response for any question.
+// handleQuestion provides a hardcoded response for A IN questions.
 func handleQuestion(question DNSQuestion) DNSResourceRecord {
 	rr := DNSResourceRecord{
 		Name:     question.Name,
-		Type:     1,                  // A Record
-		Class:    1,                  // IN Class
-		TTL:      60,                 // Time-to-live 60 seconds
-		RDLength: 4,                  // Length of IPv4 address
-		RData:    []byte{8, 8, 8, 8}, // Hardcoded to 8.8.8.8
+		Type:     dnsTypeA,                    // Use constant
+		Class:    dnsClassIN,                  // Use constant
+		TTL:      defaultTTL,                  // Use constant
+		RDLength: uint16(len(hardcodedRData)), // Calculate length from data var
+		RData:    hardcodedRData,              // Use data var
 	}
 	return rr
 }
 
 func main() {
-	// You can use print statements as follows for debugging, they'll be visible when running tests.
 	fmt.Println("Logs from your program will appear here!")
 
-	// Get the resolver address, if specified.
 	udpResolver := ""
 	args := os.Args
 	i := 1
-	// Changed variable name
 	numArgs := len(args)
-	// Use changed variable name
 	for i < numArgs {
-		// Use changed variable name
 		if args[i] == "--resolver" && i < numArgs-1 {
 			udpResolver = args[i+1]
-			// fmt.Println("Forwarding to:", udpResolver)
-			i += 2   // Skip the flag and its value
-			continue // Continue checking other args (though none are defined)
+			i += 2
+			continue
 		}
 		i++
 	}
@@ -429,41 +403,36 @@ func main() {
 	udpAddr, err := net.ResolveUDPAddr("udp", UDP_ADDRESS)
 	if err != nil {
 		fmt.Println("Failed to resolve UDP address:", err)
-		return // Use os.Exit(1) for clearer failure indication?
+		return
 	}
 
 	udpConn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
 		fmt.Println("Failed to bind to address:", err)
-		return // Use os.Exit(1)?
+		return
 	}
 	defer udpConn.Close()
 
-	buf := make([]byte, 512) // Standard DNS UDP buffer size
+	buf := make([]byte, defaultBufferSize) // Use constant
 
 	for {
 		size, source, err := udpConn.ReadFromUDP(buf)
 		if err != nil {
 			fmt.Println("Error receiving data:", err)
-			// Should we continue or break on error? Let's break for simplicity.
 			break
 		}
 
-		// Received data is binary, converting to string might corrupt it or be unreadable
-		// fmt.Printf("Received %d bytes from %s: %s\n", size, source, string(buf[:size]))
-		// Better to log hex for debugging binary protocols:
 		fmt.Printf("Received %d bytes from %s\n", size, source)
 
 		requestData := buf[:size]
-		// Important: Don't convert requestData to string here as done previously. Pass bytes.
 		request := parseRequest(requestData)
 		fmt.Println("Parsed request header:", request.Header)
 		for _, q := range request.Questions {
 			fmt.Println("Parsed question:", q)
 		}
 
-		var responseBytes []byte                                // Renamed from 'response' to avoid confusion with DNSResponse struct
-		if len(udpResolver) > 0 && udpResolver != UDP_ADDRESS { // Check resolver exists and is not self
+		var responseBytes []byte
+		if len(udpResolver) > 0 && udpResolver != UDP_ADDRESS {
 			fmt.Println("Forwarding request to:", udpResolver)
 			responseMessage := handleForwardRequest(request, udpResolver)
 			responseBytes = responseMessage.serialize()
@@ -473,12 +442,9 @@ func main() {
 			responseBytes = responseMessage.serialize()
 		}
 
-		// fmt.Printf("Sending response (%d bytes) to %s: %x\n", len(responseBytes), source, responseBytes) // Log hex?
-
 		_, err = udpConn.WriteToUDP(responseBytes, source)
 		if err != nil {
 			fmt.Println("Failed to send response:", err)
-			// Continue loop even if sending failed for one client
 		}
 	}
 }
