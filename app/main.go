@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// Constants for DNS message structure and values
+// Constants
 const (
 	HEADER_SIZE               uint16 = 12
 	UDP_ADDRESS               string = "127.0.0.1:2053"
@@ -33,10 +33,8 @@ const (
 	defaultTimeout                   = 2 * time.Second
 )
 
-// Variable for hardcoded data (cannot be const)
 var hardcodedRData = []byte{8, 8, 8, 8}
 
-// Custom error types & standard errors
 var (
 	errBufferTooShort = errors.New("buffer too short")
 	// errMalformedPacket     = errors.New("malformed packet")
@@ -44,7 +42,6 @@ var (
 	errLabelLengthInvalid  = errors.New("invalid label length")
 	errDomainNameTooLong   = errors.New("domain name exceeds max length")
 	errMaxRecursionReached = errors.New("max recursion depth reached")
-	// Use io.EOF and io.ErrUnexpectedEOF where appropriate from reader/binary.Read
 )
 
 type DNSHeader struct {
@@ -63,81 +60,47 @@ type DNSHeader struct {
 	ARCOUNT uint16
 }
 
-// parseHeader reads header data using binary.Read from a reader created from the buffer.
 func parseHeader(buffer []byte) (DNSHeader, error) {
 	if len(buffer) < int(HEADER_SIZE) {
 		return DNSHeader{}, fmt.Errorf("%w: need %d bytes for header, got %d", errBufferTooShort, HEADER_SIZE, len(buffer))
 	}
-	// Create a reader specifically for the header part
 	r := bytes.NewReader(buffer[:HEADER_SIZE])
 	var header DNSHeader
-	var flags1, flags2 uint8 // To read the two bytes containing flags
+	var flags1, flags2 uint8
 
-	err := binary.Read(r, binary.BigEndian, &header.ID)
-	if err != nil { // Should not happen with fixed size reader, but check anyway
-		return DNSHeader{}, fmt.Errorf("reading header ID: %w", err)
-	}
-	err = binary.Read(r, binary.BigEndian, &flags1)
-	if err != nil {
-		return DNSHeader{}, fmt.Errorf("reading header flags byte 1: %w", err)
-	}
-	err = binary.Read(r, binary.BigEndian, &flags2)
-	if err != nil {
-		return DNSHeader{}, fmt.Errorf("reading header flags byte 2: %w", err)
-	}
-	err = binary.Read(r, binary.BigEndian, &header.QDCOUNT)
-	if err != nil {
-		return DNSHeader{}, fmt.Errorf("reading header QDCOUNT: %w", err)
-	}
-	err = binary.Read(r, binary.BigEndian, &header.ANCOUNT)
-	if err != nil {
-		return DNSHeader{}, fmt.Errorf("reading header ANCOUNT: %w", err)
-	}
-	err = binary.Read(r, binary.BigEndian, &header.NSCOUNT)
-	if err != nil {
-		return DNSHeader{}, fmt.Errorf("reading header NSCOUNT: %w", err)
-	}
-	err = binary.Read(r, binary.BigEndian, &header.ARCOUNT)
-	if err != nil {
-		return DNSHeader{}, fmt.Errorf("reading header ARCOUNT: %w", err)
-	}
+	_ = binary.Read(r, binary.BigEndian, &header.ID)
+	_ = binary.Read(r, binary.BigEndian, &flags1)
+	_ = binary.Read(r, binary.BigEndian, &flags2)
+	_ = binary.Read(r, binary.BigEndian, &header.QDCOUNT)
+	_ = binary.Read(r, binary.BigEndian, &header.ANCOUNT)
+	_ = binary.Read(r, binary.BigEndian, &header.NSCOUNT)
+	_ = binary.Read(r, binary.BigEndian, &header.ARCOUNT)
 
-	// Extract flags from the read bytes
 	header.QR = flags1 >> 7
 	header.OPCODE = (flags1 >> 3) & 0x0F
 	header.AA = (flags1 >> 2) & 0x01
 	header.TC = (flags1 >> 1) & 0x01
 	header.RD = flags1 & 0x01
 	header.RA = flags2 >> 7
-	header.Z = (flags2 >> 4) & 0x07 // Reserved, should be 0
+	header.Z = (flags2 >> 4) & 0x07
 	header.RCODE = flags2 & 0x0F
-
 	return header, nil
 }
 
-// serialize now returns an error (though unlikely to fail here).
-func (header DNSHeader) serialize() ([]byte, error) {
-	buffer := new(bytes.Buffer) // Use bytes.Buffer for easier writing
-
-	// Combine flags back into bytes
+func (header *DNSHeader) serialize() ([]byte, error) {
+	buffer := new(bytes.Buffer)
 	flags1 := header.QR<<7 | header.OPCODE<<3 | header.AA<<2 | header.TC<<1 | header.RD
 	flags2 := header.RA<<7 | header.Z<<4 | header.RCODE
-
-	// Write fields using binary.Write
-	_ = binary.Write(buffer, binary.BigEndian, header.ID)
-	_ = binary.Write(buffer, binary.BigEndian, flags1)
-	_ = binary.Write(buffer, binary.BigEndian, flags2)
-	_ = binary.Write(buffer, binary.BigEndian, header.QDCOUNT)
-	_ = binary.Write(buffer, binary.BigEndian, header.ANCOUNT)
-	_ = binary.Write(buffer, binary.BigEndian, header.NSCOUNT)
-	_ = binary.Write(buffer, binary.BigEndian, header.ARCOUNT)
-	// binary.Write error checking omitted for brevity as it mainly fails on bad types/buffer issues
-
-	if buffer.Len() != int(HEADER_SIZE) {
-		// This should not happen if logic is correct
-		return nil, fmt.Errorf("internal error: header serialization produced %d bytes, expected %d", buffer.Len(), HEADER_SIZE)
+	for _, val := range []interface{}{
+		header.ID, flags1, flags2, header.QDCOUNT, header.ANCOUNT, header.NSCOUNT, header.ARCOUNT,
+	} {
+		if err := binary.Write(buffer, binary.BigEndian, val); err != nil {
+			return nil, fmt.Errorf("binary.Write failed during header serialization: %w", err)
+		}
 	}
-
+	if buffer.Len() != int(HEADER_SIZE) {
+		return nil, fmt.Errorf("internal: header serialization produced %d bytes, expected %d", buffer.Len(), HEADER_SIZE)
+	}
 	return buffer.Bytes(), nil
 }
 
@@ -147,22 +110,18 @@ type DNSQuestion struct {
 	Class uint16
 }
 
-// encodeDomainName serializes a domain name in label format.
 func encodeDomainName(name string) ([]byte, error) {
-	if len(name) > maxDomainNameLength {
+	if len(name) > maxDomainNameLength && name != "." {
 		return nil, fmt.Errorf("%w: '%s' (%d chars)", errDomainNameTooLong, name, len(name))
 	}
-	if name == "." { // Handle root domain special case
+	if name == "." {
 		return []byte{domainNameLabelTerminator}, nil
 	}
-
 	buffer := new(bytes.Buffer)
 	labels := strings.Split(name, ".")
 	for _, label := range labels {
 		labelLen := len(label)
-		if labelLen == 0 {
-			// Skip empty labels often caused by trailing dot (e.g., "example.com.")
-			// Correctly handled by Split, results in empty string at end.
+		if labelLen == 0 && name != "." { // Allow empty label only if it's the root "."
 			continue
 		}
 		if labelLen > maxLabelLength {
@@ -171,30 +130,22 @@ func encodeDomainName(name string) ([]byte, error) {
 		buffer.WriteByte(byte(labelLen))
 		buffer.WriteString(label)
 	}
-	buffer.WriteByte(domainNameLabelTerminator) // Add final null terminator
-
-	// Check overall length again in wire format (approximate)
-	if buffer.Len() > maxDomainNameLength {
-		// Note: RFC doesn't strictly limit wire format length like this, but implementation often does.
-		return nil, fmt.Errorf("%w: wire format for '%s' exceeds %d bytes", errDomainNameTooLong, name, maxDomainNameLength)
-	}
-
+	buffer.WriteByte(domainNameLabelTerminator)
 	return buffer.Bytes(), nil
 }
 
-// serialize now returns an error from encodeDomainName.
-func (question DNSQuestion) serialize() ([]byte, error) {
+func (question *DNSQuestion) serialize() ([]byte, error) {
 	buffer := new(bytes.Buffer)
-
 	encodedName, err := encodeDomainName(question.Name)
 	if err != nil {
 		return nil, fmt.Errorf("encoding question name '%s': %w", question.Name, err)
 	}
 	buffer.Write(encodedName)
-
-	_ = binary.Write(buffer, binary.BigEndian, question.Type)
-	_ = binary.Write(buffer, binary.BigEndian, question.Class)
-
+	for _, val := range []interface{}{question.Type, question.Class} {
+		if err := binary.Write(buffer, binary.BigEndian, val); err != nil {
+			return nil, fmt.Errorf("binary.Write failed during question serialization: %w", err)
+		}
+	}
 	return buffer.Bytes(), nil
 }
 
@@ -203,80 +154,141 @@ type DNSResourceRecord struct {
 	Type     uint16
 	Class    uint16
 	TTL      uint32
-	RDLength uint16 // Usually derived from RData length, but part of wire format
+	RDLength uint16
 	RData    []byte
 }
 
-// serialize now returns an error from encodeDomainName.
-func (rr DNSResourceRecord) serialize() ([]byte, error) {
+func (rr *DNSResourceRecord) serialize() ([]byte, error) {
 	buffer := new(bytes.Buffer)
-
 	encodedName, err := encodeDomainName(rr.Name)
 	if err != nil {
 		return nil, fmt.Errorf("encoding RR name '%s': %w", rr.Name, err)
 	}
 	buffer.Write(encodedName)
-
-	_ = binary.Write(buffer, binary.BigEndian, rr.Type)
-	_ = binary.Write(buffer, binary.BigEndian, rr.Class)
-	_ = binary.Write(buffer, binary.BigEndian, rr.TTL)
-	_ = binary.Write(buffer, binary.BigEndian, uint16(len(rr.RData))) // Calculate and write RDLength
+	for _, val := range []interface{}{rr.Type, rr.Class, rr.TTL, uint16(len(rr.RData))} {
+		if err := binary.Write(buffer, binary.BigEndian, val); err != nil {
+			return nil, fmt.Errorf("binary.Write failed during RR fixed part serialization: %w", err)
+		}
+	}
 	buffer.Write(rr.RData)
-
 	return buffer.Bytes(), nil
 }
 
-type DNSResponse struct {
-	Header          DNSHeader
-	Questions       []DNSQuestion
-	ResourceRecords []DNSResourceRecord
-	// TODO: Add NS, AR records
+type DNSMessage struct {
+	Header      DNSHeader
+	Questions   []DNSQuestion
+	Answers     []DNSResourceRecord
+	Authorities []DNSResourceRecord
+	Additionals []DNSResourceRecord
 }
 
-// parseResponse uses a reader for parsing sections after the header.
-func parseResponse(response []byte) (DNSResponse, error) {
-	header, err := parseHeader(response)
+func (m *DNSMessage) UnmarshalBinary(data []byte) error {
+	var err error
+	m.Header, err = parseHeader(data)
 	if err != nil {
-		return DNSResponse{}, fmt.Errorf("parsing header: %w", err)
+		return fmt.Errorf("parsing header: %w", err)
 	}
-	if header.TC == 1 {
-		fmt.Println("Warning: Received truncated response (TC flag set)")
+	if m.Header.TC == 1 {
+		fmt.Println("Warning: Received truncated message (TC flag set in header)")
 	}
-
-	// Create reader for the part *after* the header
-	reader := bytes.NewReader(response[HEADER_SIZE:])
-
-	questions, err := parseQuestions(reader, response, header.QDCOUNT)
+	reader := bytes.NewReader(data[HEADER_SIZE:])
+	m.Questions, err = parseQuestions(reader, data, m.Header.QDCOUNT)
 	if err != nil {
-		return DNSResponse{}, fmt.Errorf("parsing questions: %w", err)
+		return fmt.Errorf("parsing questions: %w", err)
 	}
-
-	resourceRecords, err := parseResourceRecords(reader, response, header.ANCOUNT)
+	m.Answers, err = parseResourceRecords(reader, data, m.Header.ANCOUNT)
 	if err != nil {
-		// Allow partial results if ANCOUNT > 0 but parsing failed midway (e.g., truncation)?
-		// For now, fail the whole parsing on RR error.
-		return DNSResponse{}, fmt.Errorf("parsing resource records: %w", err)
+		return fmt.Errorf("parsing answers: %w", err)
 	}
-
-	// TODO: Parse NSCOUNT records
-	// nsRecords, err := parseResourceRecords(reader, response, header.NSCOUNT) ...
-	// TODO: Parse ARCOUNT records
-	// arRecords, err := parseResourceRecords(reader, response, header.ARCOUNT) ...
-
-	// Check for leftover bytes? Could indicate malformed packet or unparsed sections.
-	// if reader.Len() > 0 {
-	//  fmt.Printf("Warning: %d unconsumed bytes remaining after parsing response\n", reader.Len())
-	// }
-
-	parsedResponse := DNSResponse{
-		Header:          header,
-		Questions:       questions,
-		ResourceRecords: resourceRecords,
+	m.Authorities, err = parseResourceRecords(reader, data, m.Header.NSCOUNT)
+	if err != nil {
+		return fmt.Errorf("parsing authorities: %w", err)
 	}
-	return parsedResponse, nil
+	m.Additionals, err = parseResourceRecords(reader, data, m.Header.ARCOUNT)
+	if err != nil {
+		return fmt.Errorf("parsing additionals: %w", err)
+	}
+	if reader.Len() > 0 {
+		fmt.Printf("Warning: %d unconsumed bytes in DNS message after parsing all sections\n", reader.Len())
+	}
+	return nil
 }
 
-// parseResourceRecords uses a reader.
+func (m *DNSMessage) MarshalBinary() ([]byte, error) {
+	buffer := new(bytes.Buffer)
+	m.Header.QDCOUNT = uint16(len(m.Questions))
+	m.Header.ANCOUNT = uint16(len(m.Answers))
+	m.Header.NSCOUNT = uint16(len(m.Authorities))
+	m.Header.ARCOUNT = uint16(len(m.Additionals))
+
+	headerBytes, err := m.Header.serialize()
+	if err != nil {
+		return nil, fmt.Errorf("serializing header: %w", err)
+	}
+	buffer.Write(headerBytes)
+
+	for i, q := range m.Questions {
+		qBytes, err := q.serialize()
+		if err != nil {
+			return nil, fmt.Errorf("serializing question %d (%s): %w", i+1, q.Name, err)
+		}
+		buffer.Write(qBytes)
+	}
+	for i, rr := range m.Answers {
+		rrBytes, err := rr.serialize()
+		if err != nil {
+			return nil, fmt.Errorf("serializing answer %d (%s): %w", i+1, rr.Name, err)
+		}
+		buffer.Write(rrBytes)
+	}
+	for i, rr := range m.Authorities {
+		rrBytes, err := rr.serialize()
+		if err != nil {
+			return nil, fmt.Errorf("serializing authority %d (%s): %w", i+1, rr.Name, err)
+		}
+		buffer.Write(rrBytes)
+	}
+	for i, rr := range m.Additionals {
+		rrBytes, err := rr.serialize()
+		if err != nil {
+			return nil, fmt.Errorf("serializing additional %d (%s): %w", i+1, rr.Name, err)
+		}
+		buffer.Write(rrBytes)
+	}
+	return buffer.Bytes(), nil
+}
+
+func parseQuestions(r *bytes.Reader, fullMessage []byte, numQuestions uint16) ([]DNSQuestion, error) {
+	questions := make([]DNSQuestion, 0, numQuestions)
+	for i := uint16(0); i < numQuestions; i++ {
+		if r.Len() == 0 && numQuestions > 0 {
+			return nil, fmt.Errorf("%w: trying to read question %d, but reader is empty", errBufferTooShort, i+1)
+		}
+		domainName, err := parseDomainName(r, fullMessage)
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, fmt.Errorf("%w: reading name for question %d", io.ErrUnexpectedEOF, i+1)
+			}
+			return nil, fmt.Errorf("parsing question name %d: %w", i+1, err)
+		}
+		var qType, qClass uint16
+		if err := binary.Read(r, binary.BigEndian, &qType); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, fmt.Errorf("%w: reading QTYPE for question %d", io.ErrUnexpectedEOF, i+1)
+			}
+			return nil, fmt.Errorf("reading QTYPE for question %d: %w", i+1, err)
+		}
+		if err := binary.Read(r, binary.BigEndian, &qClass); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, fmt.Errorf("%w: reading QCLASS for question %d", io.ErrUnexpectedEOF, i+1)
+			}
+			return nil, fmt.Errorf("reading QCLASS for question %d: %w", i+1, err)
+		}
+		questions = append(questions, DNSQuestion{Name: domainName, Type: qType, Class: qClass})
+	}
+	return questions, nil
+}
+
 func parseResourceRecords(r *bytes.Reader, fullMessage []byte, numRecords uint16) ([]DNSResourceRecord, error) {
 	records := make([]DNSResourceRecord, 0, numRecords)
 	for i := uint16(0); i < numRecords; i++ {
@@ -285,533 +297,363 @@ func parseResourceRecords(r *bytes.Reader, fullMessage []byte, numRecords uint16
 		var rrRDLength uint16
 		var rrRData []byte
 		var n int
+		var readErr error
 
-		// Check if reader has data before attempting to read RR i
 		if r.Len() == 0 && numRecords > 0 {
-			// Expected more records but reader is empty. Likely truncated.
-			fmt.Printf("Warning: Expected %d RRs, but buffer ended after %d\n", numRecords, i)
+			fmt.Printf("Warning: Expected %d RRs, but reader empty after %d\n", numRecords, i)
 			break
 		}
-
 		name, err := parseDomainName(r, fullMessage)
 		if err != nil {
-			// Handle EOF specifically - could mean truncation
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				fmt.Printf("Warning: EOF while parsing name for RR %d\n", i+1)
-				break // Stop parsing RRs, return what we have
+				break
 			}
 			return nil, fmt.Errorf("parsing RR name %d: %w", i+1, err)
 		}
-
-		// Read fixed part using binary.Read
-		err = binary.Read(r, binary.BigEndian, &rrType)
-		if err != nil {
+		if err = binary.Read(r, binary.BigEndian, &rrType); err != nil {
 			goto ReadErr
 		}
-		err = binary.Read(r, binary.BigEndian, &rrClass)
-		if err != nil {
+		if err = binary.Read(r, binary.BigEndian, &rrClass); err != nil {
 			goto ReadErr
 		}
-		err = binary.Read(r, binary.BigEndian, &rrTTL)
-		if err != nil {
+		if err = binary.Read(r, binary.BigEndian, &rrTTL); err != nil {
 			goto ReadErr
 		}
-		err = binary.Read(r, binary.BigEndian, &rrRDLength)
-		if err != nil {
+		if err = binary.Read(r, binary.BigEndian, &rrRDLength); err != nil {
 			goto ReadErr
 		}
 
-		// Read RData
 		if r.Len() < int(rrRDLength) {
-			// Not enough bytes left for RDATA - truncated.
 			fmt.Printf("Warning: Buffer too short for RDATA (%d bytes) of RR %d\n", rrRDLength, i+1)
-			break // Stop parsing RRs, return what we have
+			break
 		}
 		rrRData = make([]byte, rrRDLength)
-		n, err = r.Read(rrRData)
-		if err != nil {
-			// Should not happen if r.Len() check passed, but handle defensively.
-			return nil, fmt.Errorf("reading RDATA for RR %d: %w", i+1, err)
+		n, readErr = r.Read(rrRData)
+		if readErr != nil {
+			return nil, fmt.Errorf("reading RDATA for RR %d: %w", i+1, readErr)
 		}
 		if n != int(rrRDLength) {
-			// Should not happen.
 			return nil, fmt.Errorf("short read for RDATA of RR %d: got %d, want %d", i+1, n, rrRDLength)
 		}
-
 		records = append(records, DNSResourceRecord{
-			Name:     name,
-			Type:     rrType,
-			Class:    rrClass,
-			TTL:      rrTTL,
-			RDLength: rrRDLength, // Store the length read from packet
-			RData:    rrRData,
+			Name: name, Type: rrType, Class: rrClass, TTL: rrTTL, RDLength: rrRDLength, RData: rrRData,
 		})
-		continue // Go to next record iteration
-
-	ReadErr: // Label to handle errors from binary.Read sequence
+		continue
+	ReadErr:
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			fmt.Printf("Warning: EOF while reading fixed fields for RR %d\n", i+1)
-			break // Stop parsing RRs, return what we have
+			break
 		}
 		return nil, fmt.Errorf("reading fixed fields for RR %d: %w", i+1, err)
-
-	} // End for loop
-
+	}
 	return records, nil
 }
 
-// serialize now returns an error.
-func (message DNSResponse) serialize() ([]byte, error) {
-	buffer := new(bytes.Buffer)
-	headerBytes, err := message.Header.serialize()
-	if err != nil {
-		return nil, fmt.Errorf("serializing response header: %w", err)
-	}
-	buffer.Write(headerBytes)
-
-	for i, question := range message.Questions {
-		qBytes, err := question.serialize()
-		if err != nil {
-			return nil, fmt.Errorf("serializing question %d: %w", i+1, err)
-		}
-		buffer.Write(qBytes)
-	}
-	for i, rr := range message.ResourceRecords {
-		rrBytes, err := rr.serialize()
-		if err != nil {
-			return nil, fmt.Errorf("serializing resource record %d: %w", i+1, err)
-		}
-		buffer.Write(rrBytes)
-	}
-	// TODO: Serialize NS and AR records
-	return buffer.Bytes(), nil
-}
-
-type DNSRequest struct {
-	Header    DNSHeader
-	Questions []DNSQuestion
-}
-
-// parseRequest uses a reader for parsing sections after the header.
-func parseRequest(requestBytes []byte) (DNSRequest, error) {
-	header, err := parseHeader(requestBytes)
-	if err != nil {
-		return DNSRequest{}, fmt.Errorf("parsing header: %w", err)
-	}
-
-	// Create reader for the part *after* the header
-	reader := bytes.NewReader(requestBytes[HEADER_SIZE:])
-
-	questions, err := parseQuestions(reader, requestBytes, header.QDCOUNT)
-	if err != nil {
-		return DNSRequest{}, fmt.Errorf("parsing questions: %w", err)
-	}
-
-	// Check for leftover bytes? Usually requests only have header+questions.
-	// if reader.Len() > 0 {
-	//  fmt.Printf("Warning: %d unconsumed bytes remaining after parsing request\n", reader.Len())
-	// }
-
-	dnsRequest := DNSRequest{
-		Header:    header,
-		Questions: questions,
-	}
-	return dnsRequest, nil
-}
-
-// serialize now returns an error.
-func (request DNSRequest) serialize() ([]byte, error) {
-	buffer := new(bytes.Buffer)
-	headerBytes, err := request.Header.serialize()
-	if err != nil {
-		return nil, fmt.Errorf("serializing request header: %w", err)
-	}
-	buffer.Write(headerBytes)
-
-	for i, question := range request.Questions {
-		qBytes, err := question.serialize()
-		if err != nil {
-			return nil, fmt.Errorf("serializing question %d: %w", i+1, err)
-		}
-		buffer.Write(qBytes)
-	}
-	return buffer.Bytes(), nil
-}
-
-// parseQuestions uses a reader.
-func parseQuestions(r *bytes.Reader, fullMessage []byte, numQuestions uint16) ([]DNSQuestion, error) {
-	questions := make([]DNSQuestion, 0, numQuestions)
-	for i := uint16(0); i < numQuestions; i++ {
-		// Check if reader has data before attempting to read question i
-		if r.Len() == 0 && numQuestions > 0 {
-			return nil, fmt.Errorf("%w: trying to read question %d, but reader is empty", errBufferTooShort, i+1)
-		}
-
-		domainName, err := parseDomainName(r, fullMessage)
-		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return nil, fmt.Errorf("%w: reading name for question %d", io.ErrUnexpectedEOF, i+1)
-			}
-			return nil, fmt.Errorf("parsing question name %d: %w", i+1, err)
-		}
-
-		var qType, qClass uint16
-		err = binary.Read(r, binary.BigEndian, &qType)
-		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return nil, fmt.Errorf("%w: reading QTYPE for question %d", io.ErrUnexpectedEOF, i+1)
-			}
-			return nil, fmt.Errorf("reading QTYPE for question %d: %w", i+1, err)
-		}
-		err = binary.Read(r, binary.BigEndian, &qClass)
-		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return nil, fmt.Errorf("%w: reading QCLASS for question %d", io.ErrUnexpectedEOF, i+1)
-			}
-			return nil, fmt.Errorf("reading QCLASS for question %d: %w", i+1, err)
-		}
-
-		question := DNSQuestion{Name: domainName, Type: qType, Class: qClass}
-		questions = append(questions, question)
-	}
-	return questions, nil
-}
-
-// parseDomainName uses a reader and handles pointers correctly.
 func parseDomainName(r *bytes.Reader, fullMessage []byte) (string, error) {
 	labels := []string{}
-	recursionDepth := 0 // Protection against pointer loops
-
+	recursionDepth := 0
 	for recursionDepth < maxDNSRecursionDepth {
 		lengthByte, err := r.ReadByte()
 		if err != nil {
-			if errors.Is(err, io.EOF) { // EOF reading length byte is unexpected unless name is empty/root.
-				return "", fmt.Errorf("%w: reading label length/pointer", io.ErrUnexpectedEOF)
-			}
 			return "", fmt.Errorf("reading label length/pointer: %w", err)
 		}
-
-		// Check for termination
 		if lengthByte == domainNameLabelTerminator {
-			break // End of name found
+			break
 		}
-
-		// Check for pointer
 		if lengthByte&domainNamePointerMask == domainNamePointerMask {
-			// Need to read the next byte to form the 16-bit pointer offset
 			offsetByte2, err := r.ReadByte()
 			if err != nil {
-				if errors.Is(err, io.EOF) {
-					return "", fmt.Errorf("%w: reading second byte of pointer", io.ErrUnexpectedEOF)
-				}
 				return "", fmt.Errorf("reading second byte of pointer: %w", err)
 			}
-
-			// Combine the two bytes into offset, masking the pointer bits (0xC000)
 			pointerVal := int(binary.BigEndian.Uint16([]byte{lengthByte &^ domainNamePointerMask, offsetByte2}))
-
 			if pointerVal >= len(fullMessage) {
 				return "", fmt.Errorf("%w: pointer %d exceeds message length %d", errPointerOutOfBounds, pointerVal, len(fullMessage))
 			}
-
-			// Recursively parse the name at the pointer location *within the full message*
-			// Create a new reader starting at the pointer target
 			pointerReader := bytes.NewReader(fullMessage[pointerVal:])
-			pointedName, err := parseDomainName(pointerReader, fullMessage) // Recursive call
+			pointedName, err := parseDomainName(pointerReader, fullMessage)
 			if err != nil {
 				return "", fmt.Errorf("following pointer to offset %d: %w", pointerVal, err)
 			}
 			labels = append(labels, pointedName)
-			// A pointer always terminates the current sequence of labels read from *this* reader 'r'.
-			goto EndParse // Use goto for clarity to exit after pointer handling
+			goto EndParse
 		}
-
-		// Handle normal label
 		labelLength := int(lengthByte)
 		if labelLength > maxLabelLength {
 			return "", fmt.Errorf("%w: label length %d exceeds %d", errLabelLengthInvalid, labelLength, maxLabelLength)
 		}
-
-		// Check if reader has enough bytes for the label data
 		if r.Len() < labelLength {
-			return "", fmt.Errorf("%w: reading %d bytes for label", io.ErrUnexpectedEOF, labelLength)
+			return "", fmt.Errorf("%w: for label of length %d", io.ErrUnexpectedEOF, labelLength)
 		}
 		labelData := make([]byte, labelLength)
-		n, err := r.Read(labelData)
-		if err != nil { // Should not happen if r.Len() check passed
+		if _, err := io.ReadFull(r, labelData); err != nil {
 			return "", fmt.Errorf("reading label data: %w", err)
 		}
-		if n != labelLength { // Should not happen
-			return "", fmt.Errorf("short read for label data: got %d, want %d", n, labelLength)
-		}
-
 		labels = append(labels, string(labelData))
-		recursionDepth++ // Only increment recursion depth for labels/pointers followed *in this reader*
-
-	} // End for loop
-
+		recursionDepth++
+	}
 	if recursionDepth >= maxDNSRecursionDepth {
 		return "", errMaxRecursionReached
 	}
-
 EndParse:
 	fullName := strings.Join(labels, ".")
-	// Final check on reconstructed name length
 	if len(fullName) > maxDomainNameLength && fullName != "." {
-		// Allow "." root domain
 		return "", fmt.Errorf("%w: reconstructed name '%s' (%d chars)", errDomainNameTooLong, fullName, len(fullName))
 	}
-	if len(labels) == 0 {
-		return ".", nil // Represent root domain correctly
+	if len(labels) == 0 && fullName != "." {
+		return ".", nil
 	}
 	return fullName, nil
 }
 
-// handleRequest remains largely the same, prepares simple response.
-func handleRequest(request DNSRequest) DNSResponse {
-	resourceRecords := []DNSResourceRecord{}
-	for _, question := range request.Questions {
-		if question.Type == dnsTypeA && question.Class == dnsClassIN {
-			resourceRecords = append(resourceRecords, handleQuestion(question))
+func handleRequest(requestMsg DNSMessage) DNSMessage {
+	answers := []DNSResourceRecord{}
+	for _, q := range requestMsg.Questions {
+		if q.Type == dnsTypeA && q.Class == dnsClassIN {
+			answers = append(answers, DNSResourceRecord{
+				Name: q.Name, Type: dnsTypeA, Class: dnsClassIN, TTL: defaultTTL,
+				RDLength: uint16(len(hardcodedRData)), RData: hardcodedRData,
+			})
 		}
 	}
-
-	var rCode uint8
-	if request.Header.OPCODE != 0 {
+	rCode := RCodeNoError
+	if requestMsg.Header.OPCODE != 0 {
 		rCode = RCodeNotImplemented
-	} else {
-		if request.Header.QDCOUNT > 0 && len(resourceRecords) == 0 {
-			rCode = RCodeNoError // Not authoritative, so NoError even if unanswered
-		} else {
-			rCode = RCodeNoError
-		}
 	}
-
-	responseHeader := DNSHeader{
-		ID: request.Header.ID, QR: 1, OPCODE: request.Header.OPCODE,
-		AA: 0, TC: 0, RD: request.Header.RD, RA: 0, Z: 0, RCODE: rCode,
-		QDCOUNT: request.Header.QDCOUNT, ANCOUNT: uint16(len(resourceRecords)),
-		NSCOUNT: 0, ARCOUNT: 0,
-	}
-
-	return DNSResponse{
-		Header:          responseHeader,
-		Questions:       request.Questions,
-		ResourceRecords: resourceRecords,
+	return DNSMessage{
+		Header: DNSHeader{
+			ID: requestMsg.Header.ID, QR: 1, OPCODE: requestMsg.Header.OPCODE,
+			AA: 0, TC: 0, RD: requestMsg.Header.RD, RA: 0, Z: 0, RCODE: rCode,
+			QDCOUNT: uint16(len(requestMsg.Questions)), ANCOUNT: uint16(len(answers)),
+			NSCOUNT: 0, ARCOUNT: 0,
+		},
+		Questions: requestMsg.Questions, Answers: answers,
 	}
 }
 
-// handleForwardRequest uses the reader-based parseResponse.
-func handleForwardRequest(request DNSRequest, udpResolverAddr string) (DNSResponse, error) {
+// handleForwardRequest iterates through questions and forwards them individually.
+func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMessage, error) {
 	conn, err := net.DialTimeout("udp", udpResolverAddr, defaultTimeout)
 	if err != nil {
-		return DNSResponse{}, fmt.Errorf("failed to dial upstream resolver %s: %w", udpResolverAddr, err)
+		return DNSMessage{}, fmt.Errorf("dial upstream %s: %w", udpResolverAddr, err)
 	}
 	defer conn.Close()
 
-	combinedResourceRecords := []DNSResourceRecord{}
+	allAnswers := []DNSResourceRecord{}
+	allAuthorities := []DNSResourceRecord{} // Collect these as well
+	allAdditionals := []DNSResourceRecord{} // And these
+	var firstValidUpstreamHeader *DNSHeader // To get RA bit and potentially RCODE
+
 	responseBuffer := make([]byte, defaultBufferSize)
-	var firstUpstreamResponse *DNSResponse
 
-	for i, question := range request.Questions {
-		forwardReq := DNSRequest{
-			Header: request.Header, Questions: []DNSQuestion{question},
+	for _, question := range requestMsg.Questions {
+		// Create a new DNSMessage for the single question to forward
+		singleQuestionMsg := DNSMessage{
+			Header:    requestMsg.Header, // Copy original header
+			Questions: []DNSQuestion{question},
+			// Answers, Authorities, Additionals are empty for this request
 		}
-		forwardReq.Header.QDCOUNT = 1
+		singleQuestionMsg.Header.QDCOUNT = 1 // Only one question
+		// Reset answer/authority/additional counts for the outgoing request
+		singleQuestionMsg.Header.ANCOUNT = 0
+		singleQuestionMsg.Header.NSCOUNT = 0
+		singleQuestionMsg.Header.ARCOUNT = 0
 
-		reqBytes, err := forwardReq.serialize() // Now returns error
+		reqBytes, err := singleQuestionMsg.MarshalBinary()
 		if err != nil {
-			// Error serializing the request to forward (e.g., bad domain name)
-			return DNSResponse{}, fmt.Errorf("failed to serialize forward request for %s: %w", question.Name, err)
+			// Log error but attempt to continue with other questions
+			fmt.Printf("Error serializing forward request for %s: %v. Skipping.\n", question.Name, err)
+			continue
 		}
 
 		if err := conn.SetWriteDeadline(time.Now().Add(defaultTimeout)); err != nil {
-			return DNSResponse{}, fmt.Errorf("failed to set write deadline: %w", err)
+			return DNSMessage{}, fmt.Errorf("set write deadline for %s: %w", question.Name, err)
 		}
-		_, err = conn.Write(reqBytes)
-		if err != nil {
-			return DNSResponse{}, fmt.Errorf("failed to write request for question %s: %w", question.Name, err)
+		if _, err = conn.Write(reqBytes); err != nil {
+			// If one write fails, subsequent ones likely will too. Consider returning error.
+			return DNSMessage{}, fmt.Errorf("write to upstream for %s: %w", question.Name, err)
 		}
 
 		if err := conn.SetReadDeadline(time.Now().Add(defaultTimeout)); err != nil {
-			return DNSResponse{}, fmt.Errorf("failed to set read deadline: %w", err)
+			return DNSMessage{}, fmt.Errorf("set read deadline for %s: %w", question.Name, err)
 		}
 		n, err := conn.Read(responseBuffer)
 		if err != nil {
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				return DNSResponse{}, fmt.Errorf("timeout reading response for question %s from %s", question.Name, udpResolverAddr)
+				fmt.Printf("Timeout reading response for %s from %s. Skipping.\n", question.Name, udpResolverAddr)
+				continue // Try next question on timeout
 			}
-			return DNSResponse{}, fmt.Errorf("failed to read response for question %s: %w", question.Name, err)
+			// Other read errors might be more critical
+			return DNSMessage{}, fmt.Errorf("read from upstream for %s: %w", question.Name, err)
 		}
 
-		// Use reader-based parser for upstream response
-		resolverResponse, err := parseResponse(responseBuffer[:n])
-		if err != nil {
-			// Log or metric here?
-			fmt.Printf("Warning: Failed to parse upstream response for question %s: %v\n", question.Name, err)
-			// Should we return SERVFAIL here, or just ignore this response?
-			// Let's ignore and continue, maybe other questions succeed.
-			continue // Skip adding records from this failed parse
+		var upstreamResponse DNSMessage
+		if err := upstreamResponse.UnmarshalBinary(responseBuffer[:n]); err != nil {
+			fmt.Printf("Warning: Failed to unmarshal upstream response for %s: %v. Skipping.\n", question.Name, err)
+			continue // Skip this response
 		}
 
-		if i == 0 {
-			firstUpstreamResponse = &resolverResponse
+		if firstValidUpstreamHeader == nil && upstreamResponse.Header.RCODE == RCodeNoError {
+			// Store header from the first successfully resolved question
+			// to get RecursionAvailable bit and authoritative status.
+			clonedHeader := upstreamResponse.Header // Make a copy
+			firstValidUpstreamHeader = &clonedHeader
 		}
-		combinedResourceRecords = append(combinedResourceRecords, resolverResponse.ResourceRecords...)
 
-		// Optional: Check RCODE and break?
-		// if resolverResponse.Header.RCODE != RCodeNoError && resolverResponse.Header.RCODE != RCodeNxDomain { break }
+		// Aggregate records from this upstream response
+		allAnswers = append(allAnswers, upstreamResponse.Answers...)
+		allAuthorities = append(allAuthorities, upstreamResponse.Authorities...)
+		allAdditionals = append(allAdditionals, upstreamResponse.Additionals...)
+
+		// If upstream indicates an error for this specific question (e.g. NXDOMAIN),
+		// we might not want to proceed with other questions if that's the desired policy.
+		// For now, we collect all successful answers.
 	}
 
-	// Construct final response header
+	// Construct final response
 	finalRCode := RCodeNoError
 	recursionAvailable := uint8(0)
+	authoritativeAnswer := uint8(0) // Default to not authoritative
 
-	if firstUpstreamResponse != nil {
-		finalRCode = firstUpstreamResponse.Header.RCODE
-		recursionAvailable = firstUpstreamResponse.Header.RA
-	} else if request.Header.QDCOUNT > 0 {
-		// Forwarding attempted but yielded no valid responses at all
-		finalRCode = RCodeServFail
+	if len(requestMsg.Questions) > 0 && len(allAnswers) == 0 && len(allAuthorities) == 0 {
+		// If we asked questions but got no answers or authority records at all,
+		// it might imply an issue or that all questions resulted in NXDOMAIN or similar.
+		// Use RCODE from first header if available, otherwise ServFail if no successful upstream comms.
+		if firstValidUpstreamHeader != nil {
+			finalRCode = firstValidUpstreamHeader.RCODE // This could be NXDOMAIN etc.
+			recursionAvailable = firstValidUpstreamHeader.RA
+			authoritativeAnswer = firstValidUpstreamHeader.AA
+		} else {
+			finalRCode = RCodeServFail // No successful contact or all parses failed
+		}
+	} else if firstValidUpstreamHeader != nil {
+		// We got some answers or a definitive RCODE from an upstream interaction
+		finalRCode = firstValidUpstreamHeader.RCODE
+		recursionAvailable = firstValidUpstreamHeader.RA
+		authoritativeAnswer = firstValidUpstreamHeader.AA
 	}
-	if request.Header.OPCODE != 0 {
+
+	// Override RCODE if original request was non-standard query
+	if requestMsg.Header.OPCODE != 0 {
 		finalRCode = RCodeNotImplemented
+		authoritativeAnswer = 0 // Non-standard queries are not authoritative by this server
 	}
 
-	responseHeader := DNSHeader{
-		ID: request.Header.ID, QR: 1, OPCODE: request.Header.OPCODE,
-		AA: 0, TC: 0, RD: request.Header.RD, RA: recursionAvailable, Z: 0, RCODE: finalRCode,
-		QDCOUNT: request.Header.QDCOUNT, ANCOUNT: uint16(len(combinedResourceRecords)),
-		NSCOUNT: 0, ARCOUNT: 0,
-	}
-
-	finalResponse := DNSResponse{
-		Header: responseHeader, Questions: request.Questions, ResourceRecords: combinedResourceRecords,
-	}
-	return finalResponse, nil
+	return DNSMessage{
+		Header: DNSHeader{
+			ID: requestMsg.Header.ID, QR: 1, OPCODE: requestMsg.Header.OPCODE,
+			AA: authoritativeAnswer, TC: 0, // Assume not truncated for now
+			RD: requestMsg.Header.RD, RA: recursionAvailable, Z: 0, RCODE: finalRCode,
+			QDCOUNT: uint16(len(requestMsg.Questions)), ANCOUNT: uint16(len(allAnswers)),
+			NSCOUNT: uint16(len(allAuthorities)), ARCOUNT: uint16(len(allAdditionals)),
+		},
+		Questions:   requestMsg.Questions,
+		Answers:     allAnswers,
+		Authorities: allAuthorities,
+		Additionals: allAdditionals,
+	}, nil
 }
 
-// handleQuestion provides a hardcoded response for A IN questions.
-func handleQuestion(question DNSQuestion) DNSResourceRecord {
-	// This is a simplified local handler
-	return DNSResourceRecord{
-		Name: question.Name, Type: dnsTypeA, Class: dnsClassIN, TTL: defaultTTL,
-		RDLength: uint16(len(hardcodedRData)), RData: hardcodedRData,
-	}
-}
-
-// buildErrorResponse creates a simple DNS response with an error RCODE.
-func buildErrorResponse(requestHeader DNSHeader, questions []DNSQuestion, rcode uint8) DNSResponse {
-	// Ensure questions isn't nil if header indicates QDCOUNT > 0
+func buildErrorResponse(requestHeader DNSHeader, questions []DNSQuestion, rcode uint8) DNSMessage {
 	if questions == nil {
 		questions = []DNSQuestion{}
 	}
-	return DNSResponse{
+	return DNSMessage{
 		Header: DNSHeader{
 			ID: requestHeader.ID, QR: 1, OPCODE: requestHeader.OPCODE,
 			AA: 0, TC: 0, RD: requestHeader.RD, RA: 0, Z: 0, RCODE: rcode,
-			QDCOUNT: uint16(len(questions)), // Use actual length of provided slice
-			ANCOUNT: 0, NSCOUNT: 0, ARCOUNT: 0,
+			QDCOUNT: uint16(len(questions)), ANCOUNT: 0, NSCOUNT: 0, ARCOUNT: 0,
 		},
-		Questions: questions, ResourceRecords: []DNSResourceRecord{},
+		Questions: questions,
 	}
 }
 
 func main() {
 	fmt.Println("Logs from your program will appear here!")
-
 	resolverAddr := flag.String("resolver", "", "Address of the upstream DNS resolver (e.g., 8.8.8.8:53)")
 	flag.Parse()
-
 	udpAddr, err := net.ResolveUDPAddr("udp", UDP_ADDRESS)
 	if err != nil {
-		fmt.Printf("Fatal: Failed to resolve UDP address %s: %v\n", UDP_ADDRESS, err)
+		fmt.Printf("Fatal: Resolve UDP address %s: %v\n", UDP_ADDRESS, err)
 		os.Exit(1)
 	}
-
 	udpConn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
-		fmt.Printf("Fatal: Failed to bind to address %s: %v\n", UDP_ADDRESS, err)
+		fmt.Printf("Fatal: Bind to address %s: %v\n", UDP_ADDRESS, err)
 		os.Exit(1)
 	}
 	defer udpConn.Close()
-
 	fmt.Printf("DNS Server listening on %s\n", UDP_ADDRESS)
 	if *resolverAddr != "" {
 		fmt.Printf("Forwarding enabled to: %s\n", *resolverAddr)
 	}
 
 	buf := make([]byte, defaultBufferSize)
-
 	for {
 		size, source, err := udpConn.ReadFromUDP(buf)
 		if err != nil {
 			fmt.Printf("Error receiving data: %v\n", err)
-			continue // Continue listening
+			continue
 		}
-
 		fmt.Printf("Received %d bytes from %s\n", size, source)
 		requestData := buf[:size]
 
-		request, err := parseRequest(requestData)
+		var requestMsg DNSMessage
+		err = requestMsg.UnmarshalBinary(requestData)
 		if err != nil {
 			fmt.Printf("Error parsing request from %s: %v\n", source, err)
-			// Attempt to build FORMERR response
-			respHeader := DNSHeader{}  // Minimal header for error response
-			if len(requestData) >= 2 { // Try to get ID for response
+			respHeader := DNSHeader{}
+			if len(requestData) >= 2 {
 				respHeader.ID = binary.BigEndian.Uint16(requestData[0:2])
 			}
-			errorResponse := buildErrorResponse(respHeader, []DNSQuestion{}, RCodeFormErr)
-			responseBytes, err := errorResponse.serialize() // Serialization should not fail here
-			if err != nil {
-				fmt.Printf("Error serializing FORMERR response: %v\n", err)
+			errorMsg := buildErrorResponse(respHeader, nil, RCodeFormErr)
+			responseBytes, serErr := errorMsg.MarshalBinary()
+			if serErr != nil {
+				fmt.Printf("Error serializing FORMERR response: %v\n", serErr)
 			} else {
-				_, writeErr := udpConn.WriteToUDP(responseBytes, source)
-				if writeErr != nil {
+				if _, writeErr := udpConn.WriteToUDP(responseBytes, source); writeErr != nil {
 					fmt.Printf("Failed to send FORMERR response to %s: %v\n", source, writeErr)
 				}
 			}
-			continue // Skip processing malformed request
+			continue
 		}
 
-		// Process request
-		var responseMessage DNSResponse
+		var responseMsg DNSMessage
 		var processingError error
+		firstQuestionName := "N/A"
+		if len(requestMsg.Questions) > 0 {
+			firstQuestionName = requestMsg.Questions[0].Name
+		}
 
 		if *resolverAddr != "" && *resolverAddr != UDP_ADDRESS {
-			fmt.Printf("Forwarding request (ID: %d) for %s to %s\n", request.Header.ID, request.Questions[0].Name, *resolverAddr)
-			responseMessage, processingError = handleForwardRequest(request, *resolverAddr)
+			fmt.Printf("Forwarding request (ID: %d) for %s to %s\n", requestMsg.Header.ID, firstQuestionName, *resolverAddr)
+			responseMsg, processingError = handleForwardRequest(requestMsg, *resolverAddr)
 			if processingError != nil {
-				fmt.Printf("Error forwarding request (ID: %d) to %s: %v\n", request.Header.ID, *resolverAddr, processingError)
-				responseMessage = buildErrorResponse(request.Header, request.Questions, RCodeServFail)
+				fmt.Printf("Error forwarding request (ID: %d) for %s: %v\n", requestMsg.Header.ID, firstQuestionName, processingError)
+				responseMsg = buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
 			}
 		} else {
-			fmt.Printf("Handling request (ID: %d) for %s locally\n", request.Header.ID, request.Questions[0].Name)
-			responseMessage = handleRequest(request)
-			// processingError remains nil
+			fmt.Printf("Handling request (ID: %d) for %s locally\n", requestMsg.Header.ID, firstQuestionName)
+			responseMsg = handleRequest(requestMsg)
 		}
 
-		// Send response
-		responseBytes, err := responseMessage.serialize() // Handle potential serialization error
+		responseBytes, err := responseMsg.MarshalBinary()
 		if err != nil {
-			fmt.Printf("Error serializing response (ID: %d) to %s: %v\n", responseMessage.Header.ID, source, err)
-			// Send SERVFAIL if we can't even serialize the intended response?
-			errorResponse := buildErrorResponse(request.Header, request.Questions, RCodeServFail)
-			responseBytes, _ = errorResponse.serialize() // Assume error response serialization works
-			if len(responseBytes) > 0 {                  // Check if error serialization worked
-				_, writeErr := udpConn.WriteToUDP(responseBytes, source)
-				if writeErr != nil {
+			fmt.Printf("Error serializing response (ID: %d) for %s: %v\n", responseMsg.Header.ID, firstQuestionName, err)
+			errorMsg := buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
+			responseBytes, _ = errorMsg.MarshalBinary()
+			if len(responseBytes) > 0 {
+				if _, writeErr := udpConn.WriteToUDP(responseBytes, source); writeErr != nil {
 					fmt.Printf("Failed to send fallback SERVFAIL response to %s: %v\n", source, writeErr)
 				}
 			}
-			continue // Skip sending original failed serialization
+			continue
 		}
 
-		_, err = udpConn.WriteToUDP(responseBytes, source)
-		if err != nil {
-			fmt.Printf("Failed to send response (ID: %d) to %s: %v\n", responseMessage.Header.ID, source, err)
+		if _, err = udpConn.WriteToUDP(responseBytes, source); err != nil {
+			fmt.Printf("Failed to send response (ID: %d) to %s: %v\n", responseMsg.Header.ID, source, err)
 		} else {
-			fmt.Printf("Sent response (ID: %d, RCODE: %d) to %s\n", responseMessage.Header.ID, responseMessage.Header.RCODE, source)
+			fmt.Printf("Sent response (ID: %d, RCODE: %d, AN: %d) to %s\n", responseMsg.Header.ID, responseMsg.Header.RCODE, responseMsg.Header.ANCOUNT, source)
 		}
 	}
 }
