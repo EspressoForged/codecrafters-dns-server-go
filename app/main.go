@@ -23,6 +23,7 @@ const (
 	RCodeNoError              uint8  = 0
 	RCodeFormErr              uint8  = 1
 	RCodeServFail             uint8  = 2
+	RCodeNxDomain             uint8  = 3 // Name Error
 	RCodeNotImplemented       uint8  = 4
 	defaultTTL                uint32 = 60
 	domainNameLabelTerminator byte   = 0x00
@@ -121,7 +122,7 @@ func encodeDomainName(name string) ([]byte, error) {
 	labels := strings.Split(name, ".")
 	for _, label := range labels {
 		labelLen := len(label)
-		if labelLen == 0 && name != "." { // Allow empty label only if it's the root "."
+		if labelLen == 0 && name != "." {
 			continue
 		}
 		if labelLen > maxLabelLength {
@@ -431,7 +432,6 @@ func handleRequest(requestMsg DNSMessage) DNSMessage {
 	}
 }
 
-// handleForwardRequest iterates through questions and forwards them individually.
 func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMessage, error) {
 	conn, err := net.DialTimeout("udp", udpResolverAddr, defaultTimeout)
 	if err != nil {
@@ -440,37 +440,40 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 	defer conn.Close()
 
 	allAnswers := []DNSResourceRecord{}
-	allAuthorities := []DNSResourceRecord{} // Collect these as well
-	allAdditionals := []DNSResourceRecord{} // And these
-	var firstValidUpstreamHeader *DNSHeader // To get RA bit and potentially RCODE
+	allAuthorities := []DNSResourceRecord{}
+	allAdditionals := []DNSResourceRecord{}
+
+	// Track the "most severe" RCODE encountered and other relevant header flags from upstream.
+	var bestRCODE uint8 = RCodeNoError // Start with NoError
+	var recursionAvailable uint8 = 0   // Assume not available unless upstream says so
+	var authoritativeAnswer uint8 = 0  // Assume not authoritative
+	var truncationObserved uint8 = 0   // Assume not truncated
+
+	anySuccessfulForward := false // Track if at least one question was successfully forwarded and parsed
 
 	responseBuffer := make([]byte, defaultBufferSize)
 
 	for _, question := range requestMsg.Questions {
-		// Create a new DNSMessage for the single question to forward
 		singleQuestionMsg := DNSMessage{
-			Header:    requestMsg.Header, // Copy original header
+			Header:    requestMsg.Header, // Use original request ID, RD bit, etc.
 			Questions: []DNSQuestion{question},
-			// Answers, Authorities, Additionals are empty for this request
 		}
-		singleQuestionMsg.Header.QDCOUNT = 1 // Only one question
-		// Reset answer/authority/additional counts for the outgoing request
+		singleQuestionMsg.Header.QDCOUNT = 1
 		singleQuestionMsg.Header.ANCOUNT = 0
 		singleQuestionMsg.Header.NSCOUNT = 0
 		singleQuestionMsg.Header.ARCOUNT = 0
 
 		reqBytes, err := singleQuestionMsg.MarshalBinary()
 		if err != nil {
-			// Log error but attempt to continue with other questions
 			fmt.Printf("Error serializing forward request for %s: %v. Skipping.\n", question.Name, err)
 			continue
 		}
 
 		if err := conn.SetWriteDeadline(time.Now().Add(defaultTimeout)); err != nil {
+			// This is a connection-level error, probably best to fail the whole forward
 			return DNSMessage{}, fmt.Errorf("set write deadline for %s: %w", question.Name, err)
 		}
 		if _, err = conn.Write(reqBytes); err != nil {
-			// If one write fails, subsequent ones likely will too. Consider returning error.
 			return DNSMessage{}, fmt.Errorf("write to upstream for %s: %w", question.Name, err)
 		}
 
@@ -481,69 +484,76 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 		if err != nil {
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 				fmt.Printf("Timeout reading response for %s from %s. Skipping.\n", question.Name, udpResolverAddr)
-				continue // Try next question on timeout
+				// If this is the only question, or all timeout, bestRCODE might become ServFail later
+				continue
 			}
-			// Other read errors might be more critical
 			return DNSMessage{}, fmt.Errorf("read from upstream for %s: %w", question.Name, err)
 		}
 
 		var upstreamResponse DNSMessage
 		if err := upstreamResponse.UnmarshalBinary(responseBuffer[:n]); err != nil {
 			fmt.Printf("Warning: Failed to unmarshal upstream response for %s: %v. Skipping.\n", question.Name, err)
-			continue // Skip this response
+			// If unmarshal fails, it's like a SERVFAIL for this question's resolution
+			if bestRCODE != RCodeServFail { // Prioritize SERVFAIL
+				bestRCODE = RCodeServFail
+			}
+			continue
 		}
 
-		if firstValidUpstreamHeader == nil && upstreamResponse.Header.RCODE == RCodeNoError {
-			// Store header from the first successfully resolved question
-			// to get RecursionAvailable bit and authoritative status.
-			clonedHeader := upstreamResponse.Header // Make a copy
-			firstValidUpstreamHeader = &clonedHeader
+		anySuccessfulForward = true // At least one response received and parsed
+
+		// Update best RCODE based on priority: SERVFAIL > FORMERR > NXDOMAIN > NOTIMP > NOERROR
+		if upstreamResponse.Header.RCODE == RCodeServFail {
+			bestRCODE = RCodeServFail
+		} else if upstreamResponse.Header.RCODE == RCodeFormErr && bestRCODE != RCodeServFail {
+			bestRCODE = RCodeFormErr
+		} else if upstreamResponse.Header.RCODE == RCodeNxDomain && bestRCODE != RCodeServFail && bestRCODE != RCodeFormErr {
+			bestRCODE = RCodeNxDomain
+		} else if upstreamResponse.Header.RCODE == RCodeNotImplemented && bestRCODE != RCodeServFail && bestRCODE != RCodeFormErr && bestRCODE != RCodeNxDomain {
+			bestRCODE = RCodeNotImplemented
+		} else if bestRCODE == RCodeNoError { // Only adopt NoError if current bestRCODE is also NoError
+			bestRCODE = upstreamResponse.Header.RCODE // This might be NoError or something else for a specific question
 		}
 
-		// Aggregate records from this upstream response
+		// If this response is authoritative, our aggregated response can reflect that (if no other non-auth response seen)
+		// A more complex logic could be: if ANY answer is authoritative, set AA. Or only if ALL are.
+		// For simplicity, let's take AA from the first response that provides answers if it's authoritative.
+		if len(upstreamResponse.Answers) > 0 && authoritativeAnswer == 0 {
+			authoritativeAnswer = upstreamResponse.Header.AA
+		}
+		// RA: if any upstream says recursion is available, we say it is.
+		if upstreamResponse.Header.RA == 1 {
+			recursionAvailable = 1
+		}
+		// TC: if any upstream says truncated, we say truncated.
+		if upstreamResponse.Header.TC == 1 {
+			truncationObserved = 1
+		}
+
 		allAnswers = append(allAnswers, upstreamResponse.Answers...)
 		allAuthorities = append(allAuthorities, upstreamResponse.Authorities...)
 		allAdditionals = append(allAdditionals, upstreamResponse.Additionals...)
-
-		// If upstream indicates an error for this specific question (e.g. NXDOMAIN),
-		// we might not want to proceed with other questions if that's the desired policy.
-		// For now, we collect all successful answers.
 	}
 
-	// Construct final response
-	finalRCode := RCodeNoError
-	recursionAvailable := uint8(0)
-	authoritativeAnswer := uint8(0) // Default to not authoritative
-
-	if len(requestMsg.Questions) > 0 && len(allAnswers) == 0 && len(allAuthorities) == 0 {
-		// If we asked questions but got no answers or authority records at all,
-		// it might imply an issue or that all questions resulted in NXDOMAIN or similar.
-		// Use RCODE from first header if available, otherwise ServFail if no successful upstream comms.
-		if firstValidUpstreamHeader != nil {
-			finalRCode = firstValidUpstreamHeader.RCODE // This could be NXDOMAIN etc.
-			recursionAvailable = firstValidUpstreamHeader.RA
-			authoritativeAnswer = firstValidUpstreamHeader.AA
-		} else {
-			finalRCode = RCodeServFail // No successful contact or all parses failed
-		}
-	} else if firstValidUpstreamHeader != nil {
-		// We got some answers or a definitive RCODE from an upstream interaction
-		finalRCode = firstValidUpstreamHeader.RCODE
-		recursionAvailable = firstValidUpstreamHeader.RA
-		authoritativeAnswer = firstValidUpstreamHeader.AA
+	// Final RCODE determination
+	finalRCode := bestRCODE
+	if !anySuccessfulForward && requestMsg.Header.QDCOUNT > 0 {
+		// No question could be successfully forwarded (all timed out, parse errors, etc.)
+		finalRCode = RCodeServFail
 	}
 
 	// Override RCODE if original request was non-standard query
 	if requestMsg.Header.OPCODE != 0 {
 		finalRCode = RCodeNotImplemented
 		authoritativeAnswer = 0 // Non-standard queries are not authoritative by this server
+		recursionAvailable = 0  // And we don't offer recursion for them
 	}
 
 	return DNSMessage{
 		Header: DNSHeader{
 			ID: requestMsg.Header.ID, QR: 1, OPCODE: requestMsg.Header.OPCODE,
-			AA: authoritativeAnswer, TC: 0, // Assume not truncated for now
-			RD: requestMsg.Header.RD, RA: recursionAvailable, Z: 0, RCODE: finalRCode,
+			AA: authoritativeAnswer, TC: truncationObserved, RD: requestMsg.Header.RD,
+			RA: recursionAvailable, Z: 0, RCODE: finalRCode,
 			QDCOUNT: uint16(len(requestMsg.Questions)), ANCOUNT: uint16(len(allAnswers)),
 			NSCOUNT: uint16(len(allAuthorities)), ARCOUNT: uint16(len(allAdditionals)),
 		},
@@ -592,6 +602,13 @@ func main() {
 	for {
 		size, source, err := udpConn.ReadFromUDP(buf)
 		if err != nil {
+			// Check for specific network errors if needed to decide whether to break or continue
+			// For example, errors indicating the listener is closed should break.
+			// Most other errors (e.g., from client disconnects) can be logged and continued.
+			if netErr, ok := err.(net.Error); ok && !netErr.Temporary() && !netErr.Timeout() {
+				fmt.Printf("Fatal error receiving data, terminating: %v\n", err)
+				break // Break on non-temporary, non-timeout errors
+			}
 			fmt.Printf("Error receiving data: %v\n", err)
 			continue
 		}
@@ -606,6 +623,12 @@ func main() {
 			if len(requestData) >= 2 {
 				respHeader.ID = binary.BigEndian.Uint16(requestData[0:2])
 			}
+			// Provide original request opcode and RD bit if available from partial header parse attempt
+			if requestMsg.Header.OPCODE != 0 || requestMsg.Header.RD != 0 { // if header was partially parsed by UnmarshalBinary
+				respHeader.OPCODE = requestMsg.Header.OPCODE
+				respHeader.RD = requestMsg.Header.RD
+			}
+
 			errorMsg := buildErrorResponse(respHeader, nil, RCodeFormErr)
 			responseBytes, serErr := errorMsg.MarshalBinary()
 			if serErr != nil {
