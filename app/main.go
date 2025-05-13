@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	// "sync" // Not needed for this basic concurrency model without explicit goroutine waiting in main
 )
 
 // Constants
@@ -37,6 +38,7 @@ const (
 const serverListenAddress = "127.0.0.1:2053"
 
 var hardcodedRData = []byte{8, 8, 8, 8}
+var resolverAddr *string // Made global to be accessible by goroutines
 
 var (
 	errBufferTooShort = errors.New("buffer too short")
@@ -411,19 +413,18 @@ EndParse:
 	return fullName, nil
 }
 
-// buildResponseHeader is a helper to construct a DNSHeader for responses.
 func buildResponseHeader(requestHeader DNSHeader, rcode uint8, anCount, nsCount, arCount uint16, aaFlag, raFlag, tcFlag uint8) DNSHeader {
 	return DNSHeader{
-		ID:      requestHeader.ID,      // Echo the ID from the request
-		QR:      1,                     // This is a response
-		OPCODE:  requestHeader.OPCODE,  // Echo OPCODE from request
-		AA:      aaFlag,                // Authoritative Answer
-		TC:      tcFlag,                // Truncated
-		RD:      requestHeader.RD,      // Echo Recursion Desired from request
-		RA:      raFlag,                // Recursion Available
-		Z:       0,                     // Reserved, must be zero
-		RCODE:   rcode,                 // Response code
-		QDCOUNT: requestHeader.QDCOUNT, // Echo question count from request
+		ID:      requestHeader.ID,
+		QR:      1,
+		OPCODE:  requestHeader.OPCODE,
+		AA:      aaFlag,
+		TC:      tcFlag,
+		RD:      requestHeader.RD,
+		RA:      raFlag,
+		Z:       0,
+		RCODE:   rcode,
+		QDCOUNT: requestHeader.QDCOUNT,
 		ANCOUNT: anCount,
 		NSCOUNT: nsCount,
 		ARCOUNT: arCount,
@@ -433,47 +434,26 @@ func buildResponseHeader(requestHeader DNSHeader, rcode uint8, anCount, nsCount,
 func handleRequest(requestMsg DNSMessage) DNSMessage {
 	answers := []DNSResourceRecord{}
 	for _, q := range requestMsg.Questions {
-		// This server only "knows" how to answer A IN queries locally
 		if q.Type == dnsTypeA && q.Class == dnsClassIN {
-			answers = append(answers, handleQuestion(q)) // handleQuestion creates the actual RR
+			answers = append(answers, handleQuestion(q))
 		}
 	}
-
 	var rCode uint8
-	// If the request had a non-standard OPCODE, we can't process it.
-	if requestMsg.Header.OPCODE != 0 { // OpCodeQuery is 0
+	if requestMsg.Header.OPCODE != 0 {
 		rCode = RCodeNotImplemented
 	} else {
-		// For standard queries, if we have answers, RCode is NoError.
-		// If we don't have answers for the specific query types (e.g., AAAA),
-		// we still return NoError because this simple server is not authoritative for anything.
-		// An authoritative server might return NxDomain if the name doesn't exist.
 		rCode = RCodeNoError
 	}
-
 	responseHdr := buildResponseHeader(
-		requestMsg.Header,
-		rCode,
-		uint16(len(answers)),
-		0, // NSCOUNT for this simple local response
-		0, // ARCOUNT for this simple local response
-		0, // AA: Not authoritative
-		0, // RA: Recursion not available for local handling
-		0, // TC: Not truncated
+		requestMsg.Header, rCode, uint16(len(answers)), 0, 0, 0, 0, 0,
 	)
-
-	return DNSMessage{
-		Header:    responseHdr,
-		Questions: requestMsg.Questions, // Echo questions
-		Answers:   answers,
-		// Authorities and Additionals are empty for this simple handler
-	}
+	return DNSMessage{Header: responseHdr, Questions: requestMsg.Questions, Answers: answers}
 }
 
-func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMessage, error) {
-	conn, err := net.DialTimeout("udp", udpResolverAddr, defaultTimeout)
+func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (DNSMessage, error) {
+	conn, err := net.DialTimeout("udp", upstreamResolverAddr, defaultTimeout)
 	if err != nil {
-		return DNSMessage{}, fmt.Errorf("dial upstream %s: %w", udpResolverAddr, err)
+		return DNSMessage{}, fmt.Errorf("dial upstream %s: %w", upstreamResolverAddr, err)
 	}
 	defer conn.Close()
 
@@ -518,7 +498,7 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 		n, err := conn.Read(responseBuffer)
 		if err != nil {
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				fmt.Printf("Timeout reading response for %s from %s. Skipping.\n", question.Name, udpResolverAddr)
+				fmt.Printf("Timeout reading response for %s from %s. Skipping.\n", question.Name, upstreamResolverAddr)
 				continue
 			}
 			return DNSMessage{}, fmt.Errorf("read from upstream for %s: %w", question.Name, err)
@@ -573,7 +553,6 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 		recursionAvailable = 0
 	}
 
-	// Use the new helper to build the final response header
 	finalHeader := buildResponseHeader(
 		requestMsg.Header,
 		finalRCode,
@@ -594,8 +573,6 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 	}, nil
 }
 
-// handleQuestion creates a single DNSResourceRecord for a given question.
-// This is a helper for handleRequest.
 func handleQuestion(question DNSQuestion) DNSResourceRecord {
 	return DNSResourceRecord{
 		Name:     question.Name,
@@ -607,37 +584,23 @@ func handleQuestion(question DNSQuestion) DNSResourceRecord {
 	}
 }
 
-// buildErrorResponse creates a DNSMessage for error conditions.
 func buildErrorResponse(requestHeader DNSHeader, questions []DNSQuestion, rcode uint8) DNSMessage {
 	if questions == nil {
 		questions = []DNSQuestion{}
 	}
-
-	// Use the new helper for the header part
 	errorHdr := buildResponseHeader(
-		requestHeader,
-		rcode,
-		0, // ANCOUNT
-		0, // NSCOUNT
-		0, // ARCOUNT
-		0, // AA flag
-		0, // RA flag
-		0, // TC flag
+		requestHeader, rcode, 0, 0, 0, 0, 0, 0,
 	)
-	// Ensure QDCOUNT is correctly set from the passed questions for error responses
 	errorHdr.QDCOUNT = uint16(len(questions))
-
-	return DNSMessage{
-		Header:    errorHdr,
-		Questions: questions, // Echo questions back if available
-		// Answers, Authorities, Additionals are empty for error responses
-	}
+	return DNSMessage{Header: errorHdr, Questions: questions}
 }
 
 func main() {
 	fmt.Println("Logs from your program will appear here!")
-	resolverAddr := flag.String("resolver", "", "Address of the upstream DNS resolver (e.g., 8.8.8.8:53)")
+	// resolverAddr is now a global variable, initialized by flag.String
+	resolverAddr = flag.String("resolver", "", "Address of the upstream DNS resolver (e.g., 8.8.8.8:53)")
 	flag.Parse()
+
 	udpAddr, err := net.ResolveUDPAddr("udp", serverListenAddress)
 	if err != nil {
 		fmt.Printf("Fatal: Resolve UDP address %s: %v\n", serverListenAddress, err)
@@ -648,9 +611,10 @@ func main() {
 		fmt.Printf("Fatal: Bind to address %s: %v\n", serverListenAddress, err)
 		os.Exit(1)
 	}
-	defer udpConn.Close()
+	defer udpConn.Close() // Simple defer for now, graceful shutdown postponed
+
 	fmt.Printf("DNS Server listening on %s\n", serverListenAddress)
-	if *resolverAddr != "" {
+	if resolverAddr != nil && *resolverAddr != "" { // Check if resolverAddr is non-nil before dereferencing
 		fmt.Printf("Forwarding enabled to: %s\n", *resolverAddr)
 	}
 
@@ -665,72 +629,86 @@ func main() {
 			fmt.Printf("Error receiving data: %v\n", err)
 			continue
 		}
-		fmt.Printf("Received %d bytes from %s\n", size, source)
-		requestData := buf[:size]
 
-		var requestMsg DNSMessage
-		err = requestMsg.UnmarshalBinary(requestData)
-		if err != nil {
-			fmt.Printf("Error parsing request from %s: %v\n", source, err)
-			respHeader := DNSHeader{} // Minimal header for FORMERR
-			if len(requestData) >= 2 {
-				respHeader.ID = binary.BigEndian.Uint16(requestData[0:2])
+		// Copy data for the goroutine
+		requestData := make([]byte, size)
+		copy(requestData, buf[:size])
+		clientAddr := source // Capture client address
+
+		// Launch a goroutine to handle the request
+		go func(data []byte, addr *net.UDPAddr) {
+			fmt.Printf("Handling request from %s concurrently\n", addr)
+
+			var requestMsg DNSMessage
+			parseErr := requestMsg.UnmarshalBinary(data)
+			if parseErr != nil {
+				fmt.Printf("Error parsing request from %s: %v\n", addr, parseErr)
+				respHeader := DNSHeader{}
+				if len(data) >= 2 {
+					respHeader.ID = binary.BigEndian.Uint16(data[0:2])
+				}
+				if requestMsg.Header.OPCODE != 0 || requestMsg.Header.RD != 0 {
+					respHeader.OPCODE = requestMsg.Header.OPCODE
+					respHeader.RD = requestMsg.Header.RD
+				}
+				errorMsg := buildErrorResponse(respHeader, nil, RCodeFormErr)
+				responseBytes, serErr := errorMsg.MarshalBinary()
+				if serErr != nil {
+					fmt.Printf("Error serializing FORMERR for %s: %v\n", addr, serErr)
+					return
+				}
+				_, writeErr := udpConn.WriteToUDP(responseBytes, addr)
+				if writeErr != nil {
+					fmt.Printf("Failed to send FORMERR response to %s: %v\n", addr, writeErr)
+				}
+				return
 			}
-			// If requestMsg.Header was partially populated, use its OPCODE and RD
-			// This helps buildErrorResponse echo them correctly
-			if requestMsg.Header.OPCODE != 0 || requestMsg.Header.RD != 0 {
-				respHeader.OPCODE = requestMsg.Header.OPCODE
-				respHeader.RD = requestMsg.Header.RD
+
+			var responseMsg DNSMessage
+			var processingError error
+			firstQuestionName := "N/A"
+			if len(requestMsg.Questions) > 0 {
+				firstQuestionName = requestMsg.Questions[0].Name
 			}
-			// For FORMERR, it's good practice to not echo questions if parsing failed early.
-			errorMsg := buildErrorResponse(respHeader, nil, RCodeFormErr)
-			responseBytes, serErr := errorMsg.MarshalBinary()
-			if serErr != nil {
-				fmt.Printf("Error serializing FORMERR response: %v\n", serErr)
+
+			// Access global resolverAddr (ensure it's non-nil)
+			currentResolverAddr := ""
+			if resolverAddr != nil {
+				currentResolverAddr = *resolverAddr
+			}
+
+			if currentResolverAddr != "" && currentResolverAddr != serverListenAddress {
+				// fmt.Printf("Forwarding request (ID: %d) for %s to %s (goroutine)\n", requestMsg.Header.ID, firstQuestionName, currentResolverAddr)
+				responseMsg, processingError = handleForwardRequest(requestMsg, currentResolverAddr)
+				if processingError != nil {
+					fmt.Printf("Error forwarding request (ID: %d) for %s: %v (goroutine)\n", requestMsg.Header.ID, firstQuestionName, processingError)
+					responseMsg = buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
+				}
 			} else {
-				if _, writeErr := udpConn.WriteToUDP(responseBytes, source); writeErr != nil {
-					fmt.Printf("Failed to send FORMERR response to %s: %v\n", source, writeErr)
+				// fmt.Printf("Handling request (ID: %d) for %s locally (goroutine)\n", requestMsg.Header.ID, firstQuestionName)
+				responseMsg = handleRequest(requestMsg)
+			}
+
+			responseBytes, serErr := responseMsg.MarshalBinary()
+			if serErr != nil {
+				fmt.Printf("Error serializing response (ID: %d) for %s: %v (goroutine)\n", responseMsg.Header.ID, firstQuestionName, serErr)
+				errorMsg := buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
+				responseBytes, _ = errorMsg.MarshalBinary()
+				if len(responseBytes) > 0 {
+					_, writeErr := udpConn.WriteToUDP(responseBytes, addr)
+					if writeErr != nil {
+						fmt.Printf("Failed to send fallback SERVFAIL to %s: %v (goroutine)\n", addr, writeErr)
+					}
 				}
+				return
 			}
-			continue
-		}
 
-		var responseMsg DNSMessage
-		var processingError error
-		firstQuestionName := "N/A"
-		if len(requestMsg.Questions) > 0 {
-			firstQuestionName = requestMsg.Questions[0].Name
-		}
-
-		if *resolverAddr != "" && *resolverAddr != serverListenAddress {
-			fmt.Printf("Forwarding request (ID: %d) for %s to %s\n", requestMsg.Header.ID, firstQuestionName, *resolverAddr)
-			responseMsg, processingError = handleForwardRequest(requestMsg, *resolverAddr)
-			if processingError != nil {
-				fmt.Printf("Error forwarding request (ID: %d) for %s: %v\n", requestMsg.Header.ID, firstQuestionName, processingError)
-				responseMsg = buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
+			_, writeErr := udpConn.WriteToUDP(responseBytes, addr)
+			if writeErr != nil {
+				fmt.Printf("Failed to send response (ID: %d) to %s: %v (goroutine)\n", responseMsg.Header.ID, addr, writeErr)
+			} else {
+				fmt.Printf("Sent response (ID: %d, RCODE: %d, AN: %d) to %s (goroutine)\n", responseMsg.Header.ID, responseMsg.Header.RCODE, responseMsg.Header.ANCOUNT, addr)
 			}
-		} else {
-			fmt.Printf("Handling request (ID: %d) for %s locally\n", requestMsg.Header.ID, firstQuestionName)
-			responseMsg = handleRequest(requestMsg)
-		}
-
-		responseBytes, err := responseMsg.MarshalBinary()
-		if err != nil {
-			fmt.Printf("Error serializing response (ID: %d) for %s: %v\n", responseMsg.Header.ID, firstQuestionName, err)
-			errorMsg := buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
-			responseBytes, _ = errorMsg.MarshalBinary()
-			if len(responseBytes) > 0 {
-				if _, writeErr := udpConn.WriteToUDP(responseBytes, source); writeErr != nil {
-					fmt.Printf("Failed to send fallback SERVFAIL response to %s: %v\n", source, writeErr)
-				}
-			}
-			continue
-		}
-
-		if _, err = udpConn.WriteToUDP(responseBytes, source); err != nil {
-			fmt.Printf("Failed to send response (ID: %d) to %s: %v\n", responseMsg.Header.ID, source, err)
-		} else {
-			fmt.Printf("Sent response (ID: %d, RCODE: %d, AN: %d) to %s\n", responseMsg.Header.ID, responseMsg.Header.RCODE, responseMsg.Header.ANCOUNT, source)
-		}
+		}(requestData, clientAddr) // Pass copied data and client address
 	}
 }
