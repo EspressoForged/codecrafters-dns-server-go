@@ -23,7 +23,7 @@ const (
 	RCodeNoError              uint8  = 0
 	RCodeFormErr              uint8  = 1
 	RCodeServFail             uint8  = 2
-	RCodeNxDomain             uint8  = 3 // Name Error
+	RCodeNxDomain             uint8  = 3
 	RCodeNotImplemented       uint8  = 4
 	defaultTTL                uint32 = 60
 	domainNameLabelTerminator byte   = 0x00
@@ -33,6 +33,8 @@ const (
 	maxDNSRecursionDepth      int    = 10
 	defaultTimeout                   = 2 * time.Second
 )
+
+const serverListenAddress = "127.0.0.1:2053"
 
 var hardcodedRData = []byte{8, 8, 8, 8}
 
@@ -293,10 +295,12 @@ func parseQuestions(r *bytes.Reader, fullMessage []byte, numQuestions uint16) ([
 func parseResourceRecords(r *bytes.Reader, fullMessage []byte, numRecords uint16) ([]DNSResourceRecord, error) {
 	records := make([]DNSResourceRecord, 0, numRecords)
 	for i := uint16(0); i < numRecords; i++ {
+		var rrName string
 		var rrType, rrClass uint16
 		var rrTTL uint32
 		var rrRDLength uint16
 		var rrRData []byte
+		var err error
 		var n int
 		var readErr error
 
@@ -304,7 +308,7 @@ func parseResourceRecords(r *bytes.Reader, fullMessage []byte, numRecords uint16
 			fmt.Printf("Warning: Expected %d RRs, but reader empty after %d\n", numRecords, i)
 			break
 		}
-		name, err := parseDomainName(r, fullMessage)
+		rrName, err = parseDomainName(r, fullMessage)
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				fmt.Printf("Warning: EOF while parsing name for RR %d\n", i+1)
@@ -313,40 +317,40 @@ func parseResourceRecords(r *bytes.Reader, fullMessage []byte, numRecords uint16
 			return nil, fmt.Errorf("parsing RR name %d: %w", i+1, err)
 		}
 		if err = binary.Read(r, binary.BigEndian, &rrType); err != nil {
-			goto ReadErr
+			goto ReadRRError
 		}
 		if err = binary.Read(r, binary.BigEndian, &rrClass); err != nil {
-			goto ReadErr
+			goto ReadRRError
 		}
 		if err = binary.Read(r, binary.BigEndian, &rrTTL); err != nil {
-			goto ReadErr
+			goto ReadRRError
 		}
 		if err = binary.Read(r, binary.BigEndian, &rrRDLength); err != nil {
-			goto ReadErr
+			goto ReadRRError
 		}
 
 		if r.Len() < int(rrRDLength) {
-			fmt.Printf("Warning: Buffer too short for RDATA (%d bytes) of RR %d\n", rrRDLength, i+1)
+			fmt.Printf("Warning: Buffer too short for RDATA (%d bytes) of RR %d ('%s')\n", rrRDLength, i+1, rrName)
 			break
 		}
 		rrRData = make([]byte, rrRDLength)
 		n, readErr = r.Read(rrRData)
 		if readErr != nil {
-			return nil, fmt.Errorf("reading RDATA for RR %d: %w", i+1, readErr)
+			return nil, fmt.Errorf("reading RDATA for RR %d ('%s'): %w", i+1, rrName, readErr)
 		}
 		if n != int(rrRDLength) {
-			return nil, fmt.Errorf("short read for RDATA of RR %d: got %d, want %d", i+1, n, rrRDLength)
+			return nil, fmt.Errorf("short read for RDATA of RR %d ('%s'): got %d, want %d", i+1, rrName, n, rrRDLength)
 		}
 		records = append(records, DNSResourceRecord{
-			Name: name, Type: rrType, Class: rrClass, TTL: rrTTL, RDLength: rrRDLength, RData: rrRData,
+			Name: rrName, Type: rrType, Class: rrClass, TTL: rrTTL, RDLength: rrRDLength, RData: rrRData,
 		})
 		continue
-	ReadErr:
+	ReadRRError:
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			fmt.Printf("Warning: EOF while reading fixed fields for RR %d\n", i+1)
+			fmt.Printf("Warning: EOF while reading fixed fields for RR %d ('%s')\n", i+1, rrName)
 			break
 		}
-		return nil, fmt.Errorf("reading fixed fields for RR %d: %w", i+1, err)
+		return nil, fmt.Errorf("reading fixed fields for RR %d ('%s'): %w", i+1, rrName, err)
 	}
 	return records, nil
 }
@@ -407,28 +411,62 @@ EndParse:
 	return fullName, nil
 }
 
+// buildResponseHeader is a helper to construct a DNSHeader for responses.
+func buildResponseHeader(requestHeader DNSHeader, rcode uint8, anCount, nsCount, arCount uint16, aaFlag, raFlag, tcFlag uint8) DNSHeader {
+	return DNSHeader{
+		ID:      requestHeader.ID,      // Echo the ID from the request
+		QR:      1,                     // This is a response
+		OPCODE:  requestHeader.OPCODE,  // Echo OPCODE from request
+		AA:      aaFlag,                // Authoritative Answer
+		TC:      tcFlag,                // Truncated
+		RD:      requestHeader.RD,      // Echo Recursion Desired from request
+		RA:      raFlag,                // Recursion Available
+		Z:       0,                     // Reserved, must be zero
+		RCODE:   rcode,                 // Response code
+		QDCOUNT: requestHeader.QDCOUNT, // Echo question count from request
+		ANCOUNT: anCount,
+		NSCOUNT: nsCount,
+		ARCOUNT: arCount,
+	}
+}
+
 func handleRequest(requestMsg DNSMessage) DNSMessage {
 	answers := []DNSResourceRecord{}
 	for _, q := range requestMsg.Questions {
+		// This server only "knows" how to answer A IN queries locally
 		if q.Type == dnsTypeA && q.Class == dnsClassIN {
-			answers = append(answers, DNSResourceRecord{
-				Name: q.Name, Type: dnsTypeA, Class: dnsClassIN, TTL: defaultTTL,
-				RDLength: uint16(len(hardcodedRData)), RData: hardcodedRData,
-			})
+			answers = append(answers, handleQuestion(q)) // handleQuestion creates the actual RR
 		}
 	}
-	rCode := RCodeNoError
-	if requestMsg.Header.OPCODE != 0 {
+
+	var rCode uint8
+	// If the request had a non-standard OPCODE, we can't process it.
+	if requestMsg.Header.OPCODE != 0 { // OpCodeQuery is 0
 		rCode = RCodeNotImplemented
+	} else {
+		// For standard queries, if we have answers, RCode is NoError.
+		// If we don't have answers for the specific query types (e.g., AAAA),
+		// we still return NoError because this simple server is not authoritative for anything.
+		// An authoritative server might return NxDomain if the name doesn't exist.
+		rCode = RCodeNoError
 	}
+
+	responseHdr := buildResponseHeader(
+		requestMsg.Header,
+		rCode,
+		uint16(len(answers)),
+		0, // NSCOUNT for this simple local response
+		0, // ARCOUNT for this simple local response
+		0, // AA: Not authoritative
+		0, // RA: Recursion not available for local handling
+		0, // TC: Not truncated
+	)
+
 	return DNSMessage{
-		Header: DNSHeader{
-			ID: requestMsg.Header.ID, QR: 1, OPCODE: requestMsg.Header.OPCODE,
-			AA: 0, TC: 0, RD: requestMsg.Header.RD, RA: 0, Z: 0, RCODE: rCode,
-			QDCOUNT: uint16(len(requestMsg.Questions)), ANCOUNT: uint16(len(answers)),
-			NSCOUNT: 0, ARCOUNT: 0,
-		},
-		Questions: requestMsg.Questions, Answers: answers,
+		Header:    responseHdr,
+		Questions: requestMsg.Questions, // Echo questions
+		Answers:   answers,
+		// Authorities and Additionals are empty for this simple handler
 	}
 }
 
@@ -443,19 +481,17 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 	allAuthorities := []DNSResourceRecord{}
 	allAdditionals := []DNSResourceRecord{}
 
-	// Track the "most severe" RCODE encountered and other relevant header flags from upstream.
-	var bestRCODE uint8 = RCodeNoError // Start with NoError
-	var recursionAvailable uint8 = 0   // Assume not available unless upstream says so
-	var authoritativeAnswer uint8 = 0  // Assume not authoritative
-	var truncationObserved uint8 = 0   // Assume not truncated
-
-	anySuccessfulForward := false // Track if at least one question was successfully forwarded and parsed
+	var bestRCODE uint8 = RCodeNoError
+	var recursionAvailable uint8 = 0
+	var authoritativeAnswer uint8 = 0
+	var truncationObserved uint8 = 0
+	anySuccessfulForward := false
 
 	responseBuffer := make([]byte, defaultBufferSize)
 
 	for _, question := range requestMsg.Questions {
 		singleQuestionMsg := DNSMessage{
-			Header:    requestMsg.Header, // Use original request ID, RD bit, etc.
+			Header:    requestMsg.Header,
 			Questions: []DNSQuestion{question},
 		}
 		singleQuestionMsg.Header.QDCOUNT = 1
@@ -470,7 +506,6 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 		}
 
 		if err := conn.SetWriteDeadline(time.Now().Add(defaultTimeout)); err != nil {
-			// This is a connection-level error, probably best to fail the whole forward
 			return DNSMessage{}, fmt.Errorf("set write deadline for %s: %w", question.Name, err)
 		}
 		if _, err = conn.Write(reqBytes); err != nil {
@@ -484,7 +519,6 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 		if err != nil {
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 				fmt.Printf("Timeout reading response for %s from %s. Skipping.\n", question.Name, udpResolverAddr)
-				// If this is the only question, or all timeout, bestRCODE might become ServFail later
 				continue
 			}
 			return DNSMessage{}, fmt.Errorf("read from upstream for %s: %w", question.Name, err)
@@ -493,39 +527,33 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 		var upstreamResponse DNSMessage
 		if err := upstreamResponse.UnmarshalBinary(responseBuffer[:n]); err != nil {
 			fmt.Printf("Warning: Failed to unmarshal upstream response for %s: %v. Skipping.\n", question.Name, err)
-			// If unmarshal fails, it's like a SERVFAIL for this question's resolution
-			if bestRCODE != RCodeServFail { // Prioritize SERVFAIL
+			if bestRCODE != RCodeServFail {
 				bestRCODE = RCodeServFail
 			}
 			continue
 		}
 
-		anySuccessfulForward = true // At least one response received and parsed
+		anySuccessfulForward = true
 
-		// Update best RCODE based on priority: SERVFAIL > FORMERR > NXDOMAIN > NOTIMP > NOERROR
-		if upstreamResponse.Header.RCODE == RCodeServFail {
+		currentUpstreamRCODE := upstreamResponse.Header.RCODE
+		if currentUpstreamRCODE == RCodeServFail {
 			bestRCODE = RCodeServFail
-		} else if upstreamResponse.Header.RCODE == RCodeFormErr && bestRCODE != RCodeServFail {
+		} else if currentUpstreamRCODE == RCodeFormErr && bestRCODE != RCodeServFail {
 			bestRCODE = RCodeFormErr
-		} else if upstreamResponse.Header.RCODE == RCodeNxDomain && bestRCODE != RCodeServFail && bestRCODE != RCodeFormErr {
+		} else if currentUpstreamRCODE == RCodeNxDomain && bestRCODE != RCodeServFail && bestRCODE != RCodeFormErr {
 			bestRCODE = RCodeNxDomain
-		} else if upstreamResponse.Header.RCODE == RCodeNotImplemented && bestRCODE != RCodeServFail && bestRCODE != RCodeFormErr && bestRCODE != RCodeNxDomain {
+		} else if currentUpstreamRCODE == RCodeNotImplemented && bestRCODE != RCodeServFail && bestRCODE != RCodeFormErr && bestRCODE != RCodeNxDomain {
 			bestRCODE = RCodeNotImplemented
-		} else if bestRCODE == RCodeNoError { // Only adopt NoError if current bestRCODE is also NoError
-			bestRCODE = upstreamResponse.Header.RCODE // This might be NoError or something else for a specific question
+		} else if bestRCODE == RCodeNoError {
+			bestRCODE = currentUpstreamRCODE
 		}
 
-		// If this response is authoritative, our aggregated response can reflect that (if no other non-auth response seen)
-		// A more complex logic could be: if ANY answer is authoritative, set AA. Or only if ALL are.
-		// For simplicity, let's take AA from the first response that provides answers if it's authoritative.
 		if len(upstreamResponse.Answers) > 0 && authoritativeAnswer == 0 {
 			authoritativeAnswer = upstreamResponse.Header.AA
 		}
-		// RA: if any upstream says recursion is available, we say it is.
 		if upstreamResponse.Header.RA == 1 {
 			recursionAvailable = 1
 		}
-		// TC: if any upstream says truncated, we say truncated.
 		if upstreamResponse.Header.TC == 1 {
 			truncationObserved = 1
 		}
@@ -535,28 +563,30 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 		allAdditionals = append(allAdditionals, upstreamResponse.Additionals...)
 	}
 
-	// Final RCODE determination
 	finalRCode := bestRCODE
 	if !anySuccessfulForward && requestMsg.Header.QDCOUNT > 0 {
-		// No question could be successfully forwarded (all timed out, parse errors, etc.)
 		finalRCode = RCodeServFail
 	}
-
-	// Override RCODE if original request was non-standard query
 	if requestMsg.Header.OPCODE != 0 {
 		finalRCode = RCodeNotImplemented
-		authoritativeAnswer = 0 // Non-standard queries are not authoritative by this server
-		recursionAvailable = 0  // And we don't offer recursion for them
+		authoritativeAnswer = 0
+		recursionAvailable = 0
 	}
 
+	// Use the new helper to build the final response header
+	finalHeader := buildResponseHeader(
+		requestMsg.Header,
+		finalRCode,
+		uint16(len(allAnswers)),
+		uint16(len(allAuthorities)),
+		uint16(len(allAdditionals)),
+		authoritativeAnswer,
+		recursionAvailable,
+		truncationObserved,
+	)
+
 	return DNSMessage{
-		Header: DNSHeader{
-			ID: requestMsg.Header.ID, QR: 1, OPCODE: requestMsg.Header.OPCODE,
-			AA: authoritativeAnswer, TC: truncationObserved, RD: requestMsg.Header.RD,
-			RA: recursionAvailable, Z: 0, RCODE: finalRCode,
-			QDCOUNT: uint16(len(requestMsg.Questions)), ANCOUNT: uint16(len(allAnswers)),
-			NSCOUNT: uint16(len(allAuthorities)), ARCOUNT: uint16(len(allAdditionals)),
-		},
+		Header:      finalHeader,
 		Questions:   requestMsg.Questions,
 		Answers:     allAnswers,
 		Authorities: allAuthorities,
@@ -564,17 +594,43 @@ func handleForwardRequest(requestMsg DNSMessage, udpResolverAddr string) (DNSMes
 	}, nil
 }
 
+// handleQuestion creates a single DNSResourceRecord for a given question.
+// This is a helper for handleRequest.
+func handleQuestion(question DNSQuestion) DNSResourceRecord {
+	return DNSResourceRecord{
+		Name:     question.Name,
+		Type:     dnsTypeA,
+		Class:    dnsClassIN,
+		TTL:      defaultTTL,
+		RDLength: uint16(len(hardcodedRData)),
+		RData:    hardcodedRData,
+	}
+}
+
+// buildErrorResponse creates a DNSMessage for error conditions.
 func buildErrorResponse(requestHeader DNSHeader, questions []DNSQuestion, rcode uint8) DNSMessage {
 	if questions == nil {
 		questions = []DNSQuestion{}
 	}
+
+	// Use the new helper for the header part
+	errorHdr := buildResponseHeader(
+		requestHeader,
+		rcode,
+		0, // ANCOUNT
+		0, // NSCOUNT
+		0, // ARCOUNT
+		0, // AA flag
+		0, // RA flag
+		0, // TC flag
+	)
+	// Ensure QDCOUNT is correctly set from the passed questions for error responses
+	errorHdr.QDCOUNT = uint16(len(questions))
+
 	return DNSMessage{
-		Header: DNSHeader{
-			ID: requestHeader.ID, QR: 1, OPCODE: requestHeader.OPCODE,
-			AA: 0, TC: 0, RD: requestHeader.RD, RA: 0, Z: 0, RCODE: rcode,
-			QDCOUNT: uint16(len(questions)), ANCOUNT: 0, NSCOUNT: 0, ARCOUNT: 0,
-		},
-		Questions: questions,
+		Header:    errorHdr,
+		Questions: questions, // Echo questions back if available
+		// Answers, Authorities, Additionals are empty for error responses
 	}
 }
 
@@ -582,18 +638,18 @@ func main() {
 	fmt.Println("Logs from your program will appear here!")
 	resolverAddr := flag.String("resolver", "", "Address of the upstream DNS resolver (e.g., 8.8.8.8:53)")
 	flag.Parse()
-	udpAddr, err := net.ResolveUDPAddr("udp", UDP_ADDRESS)
+	udpAddr, err := net.ResolveUDPAddr("udp", serverListenAddress)
 	if err != nil {
-		fmt.Printf("Fatal: Resolve UDP address %s: %v\n", UDP_ADDRESS, err)
+		fmt.Printf("Fatal: Resolve UDP address %s: %v\n", serverListenAddress, err)
 		os.Exit(1)
 	}
 	udpConn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
-		fmt.Printf("Fatal: Bind to address %s: %v\n", UDP_ADDRESS, err)
+		fmt.Printf("Fatal: Bind to address %s: %v\n", serverListenAddress, err)
 		os.Exit(1)
 	}
 	defer udpConn.Close()
-	fmt.Printf("DNS Server listening on %s\n", UDP_ADDRESS)
+	fmt.Printf("DNS Server listening on %s\n", serverListenAddress)
 	if *resolverAddr != "" {
 		fmt.Printf("Forwarding enabled to: %s\n", *resolverAddr)
 	}
@@ -602,12 +658,9 @@ func main() {
 	for {
 		size, source, err := udpConn.ReadFromUDP(buf)
 		if err != nil {
-			// Check for specific network errors if needed to decide whether to break or continue
-			// For example, errors indicating the listener is closed should break.
-			// Most other errors (e.g., from client disconnects) can be logged and continued.
 			if netErr, ok := err.(net.Error); ok && !netErr.Temporary() && !netErr.Timeout() {
 				fmt.Printf("Fatal error receiving data, terminating: %v\n", err)
-				break // Break on non-temporary, non-timeout errors
+				break
 			}
 			fmt.Printf("Error receiving data: %v\n", err)
 			continue
@@ -619,16 +672,17 @@ func main() {
 		err = requestMsg.UnmarshalBinary(requestData)
 		if err != nil {
 			fmt.Printf("Error parsing request from %s: %v\n", source, err)
-			respHeader := DNSHeader{}
+			respHeader := DNSHeader{} // Minimal header for FORMERR
 			if len(requestData) >= 2 {
 				respHeader.ID = binary.BigEndian.Uint16(requestData[0:2])
 			}
-			// Provide original request opcode and RD bit if available from partial header parse attempt
-			if requestMsg.Header.OPCODE != 0 || requestMsg.Header.RD != 0 { // if header was partially parsed by UnmarshalBinary
+			// If requestMsg.Header was partially populated, use its OPCODE and RD
+			// This helps buildErrorResponse echo them correctly
+			if requestMsg.Header.OPCODE != 0 || requestMsg.Header.RD != 0 {
 				respHeader.OPCODE = requestMsg.Header.OPCODE
 				respHeader.RD = requestMsg.Header.RD
 			}
-
+			// For FORMERR, it's good practice to not echo questions if parsing failed early.
 			errorMsg := buildErrorResponse(respHeader, nil, RCodeFormErr)
 			responseBytes, serErr := errorMsg.MarshalBinary()
 			if serErr != nil {
@@ -648,7 +702,7 @@ func main() {
 			firstQuestionName = requestMsg.Questions[0].Name
 		}
 
-		if *resolverAddr != "" && *resolverAddr != UDP_ADDRESS {
+		if *resolverAddr != "" && *resolverAddr != serverListenAddress {
 			fmt.Printf("Forwarding request (ID: %d) for %s to %s\n", requestMsg.Header.ID, firstQuestionName, *resolverAddr)
 			responseMsg, processingError = handleForwardRequest(requestMsg, *resolverAddr)
 			if processingError != nil {
