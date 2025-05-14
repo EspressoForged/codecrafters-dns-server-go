@@ -80,11 +80,6 @@ func encodeDomainName(name string) ([]byte, error) {
 	}
 	buffer.WriteByte(domainNameLabelTerminator) // Final null terminator for the name.
 
-	// Sanity check on overall uncompressed wire format length.
-	// Note: This doesn't account for name compression.
-	// MaxDomainNameLength is for the string; wire format adds length bytes.
-	// if buffer.Len() > MaxWireFormatNameLength { /* ... error ... */ } // MaxWireFormatNameLength would be ~255
-
 	return buffer.Bytes(), nil
 }
 

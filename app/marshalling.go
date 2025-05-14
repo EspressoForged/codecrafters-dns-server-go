@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	// "io" // Not directly needed here for these functions
 )
 
 // --- Serialize methods for individual DNS components ---
@@ -220,9 +219,6 @@ func (m *DNSMessage) MarshalBinary() ([]byte, error) {
 		}
 		buffer.Write(rrBytes)
 	}
-
-	// Note: DNS message compression for domain names is not implemented in this serialization.
-	// For efficiency in larger messages, compression would be a significant improvement.
 
 	return buffer.Bytes(), nil
 }

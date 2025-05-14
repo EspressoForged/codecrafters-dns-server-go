@@ -5,7 +5,6 @@ import (
 	"net"
 	"time"
 	// This file primarily uses types and constants defined in other files of package main
-	// (which will eventually be in the 'dns' package).
 )
 
 // handleRequest processes an incoming DNSMessage locally.
