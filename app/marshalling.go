@@ -7,6 +7,19 @@ import (
 	"log"
 )
 
+// serializeResourceRecords is a helper to serialize a slice of RRs into a buffer.
+func serializeResourceRecords(buffer *bytes.Buffer, records []DNSResourceRecord, sectionName string) error {
+	for i, rr := range records {
+		rrBytes, err := rr.serialize()
+		if err != nil {
+			// Return a more specific error message.
+			return fmt.Errorf("serializing %s record %d (%s): %w", sectionName, i+1, rr.Name, err)
+		}
+		buffer.Write(rrBytes)
+	}
+	return nil
+}
+
 // --- Serialize methods for individual DNS components ---
 
 // serialize converts the DNSHeader struct into its DNS wire format byte representation.
@@ -154,28 +167,14 @@ func (m *DNSMessage) MarshalBinary() ([]byte, error) {
 		buffer.Write(qBytes)
 	}
 
-	for i, rr := range m.Answers {
-		rrBytes, err := rr.serialize()
-		if err != nil {
-			return nil, fmt.Errorf("serializing answer %d (%s): %w", i+1, rr.Name, err)
-		}
-		buffer.Write(rrBytes)
+	if err := serializeResourceRecords(buffer, m.Answers, "answer"); err != nil {
+		return nil, err
 	}
-
-	for i, rr := range m.Authorities {
-		rrBytes, err := rr.serialize()
-		if err != nil {
-			return nil, fmt.Errorf("serializing authority %d (%s): %w", i+1, rr.Name, err)
-		}
-		buffer.Write(rrBytes)
+	if err := serializeResourceRecords(buffer, m.Authorities, "authority"); err != nil {
+		return nil, err
 	}
-
-	for i, rr := range m.Additionals {
-		rrBytes, err := rr.serialize()
-		if err != nil {
-			return nil, fmt.Errorf("serializing additional %d (%s): %w", i+1, rr.Name, err)
-		}
-		buffer.Write(rrBytes)
+	if err := serializeResourceRecords(buffer, m.Additionals, "additional"); err != nil {
+		return nil, err
 	}
 
 	return buffer.Bytes(), nil

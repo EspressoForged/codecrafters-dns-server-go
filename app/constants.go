@@ -28,22 +28,22 @@ const defaultBufferSize int = 512
 
 // DNS Record Type constants.
 const (
-	TypeA DNSRecordType = 1 // A host address (IPv4)
+	typeA DNSRecordType = 1 // A host address (IPv4)
 )
 
 // DNS Class constants.
 const (
-	ClassIN DNSClass = 1 // INternet class (the most common class)
+	classIN DNSClass = 1 // INternet class (the most common class)
 )
 
 // --- RCODE (Response Code) Constants ---
 // These codes indicate the status of a DNS query response.
 const (
-	RCodeNoError        RCode = 0 // No error condition.
-	RCodeFormErr        RCode = 1 // Format error: The name server was unable to interpret the query.
-	RCodeServFail       RCode = 2 // Server failure: The name server was unable to process this query due to a problem with the name server.
-	RCodeNxDomain       RCode = 3 // Name Error: The domain name referenced in the query does not exist. (Meaningful for authoritative servers).
-	RCodeNotImplemented RCode = 4 // Not Implemented: The name server does not support the requested kind of query.
+	rCodeNoError        RCode = 0 // No error condition.
+	rCodeFormErr        RCode = 1 // Format error: The name server was unable to interpret the query.
+	rCodeServFail       RCode = 2 // Server failure: The name server was unable to process this query due to a problem with the name server.
+	rCodeNxDomain       RCode = 3 // Name Error: The domain name referenced in the query does not exist. (Meaningful for authoritative servers).
+	rCodeNotImplemented RCode = 4 // Not Implemented: The name server does not support the requested kind of query.
 )
 
 // --- Other DNS Protocol Values ---

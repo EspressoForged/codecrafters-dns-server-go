@@ -15,17 +15,17 @@ func handleRequest(requestMsg DNSMessage) DNSMessage {
 	// This server only provides a hardcoded answer for A IN queries.
 	// The comparison is now against the strongly-typed constants.
 	for _, q := range requestMsg.Questions {
-		if q.Type == TypeA && q.Class == ClassIN {
+		if q.Type == typeA && q.Class == classIN {
 			answers = append(answers, handleQuestion(q))
 		}
 	}
 
 	var rCode RCode
 	if requestMsg.Header.OPCODE != 0 { // OpCodeQuery (standard query) is 0.
-		rCode = RCodeNotImplemented
+		rCode = rCodeNotImplemented
 	} else {
 		// For a simple, non-authoritative server, we return NoError even if we didn't generate answers.
-		rCode = RCodeNoError
+		rCode = rCodeNoError
 	}
 
 	responseHdr := buildResponseHeader(
@@ -144,7 +144,7 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 	}
 	finalResponse.Header.QR = 1
 	finalResponse.Header.ANCOUNT = uint16(len(allAnswers))
-	finalResponse.Header.RCODE = RCodeNoError
+	finalResponse.Header.RCODE = rCodeNoError
 
 	return finalResponse, nil
 }
@@ -153,8 +153,8 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 func handleQuestion(question DNSQuestion) DNSResourceRecord {
 	return DNSResourceRecord{
 		Name:     question.Name,
-		Type:     TypeA,
-		Class:    ClassIN,
+		Type:     typeA,
+		Class:    classIN,
 		TTL:      defaultTTL,
 		RDLength: uint16(len(hardcodedRData)),
 		RData:    hardcodedRData,

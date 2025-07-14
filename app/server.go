@@ -77,7 +77,7 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 		}
 
 		// The call to buildErrorResponse now correctly uses the RCodeFormErr constant of type RCode.
-		errorMsg := buildErrorResponse(respHeader, nil, RCodeFormErr)
+		errorMsg := buildErrorResponse(respHeader, nil, rCodeFormErr)
 		responseBytes, serErr := errorMsg.MarshalBinary()
 		if serErr != nil {
 			log.Printf("Error serializing FORMERR response for %s: %v", clientAddr, serErr)
@@ -99,7 +99,7 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 		responseMsg, processingError = handleForwardRequest(requestMsg, s.resolverAddr)
 		if processingError != nil {
 			log.Printf("Error during forwarding: %v", processingError)
-			responseMsg = buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
+			responseMsg = buildErrorResponse(requestMsg.Header, requestMsg.Questions, rCodeServFail)
 		}
 	} else {
 		responseMsg = handleRequest(requestMsg)
@@ -109,7 +109,7 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 	if err != nil {
 		log.Printf("Error serializing final response for %s: %v", clientAddr, err)
 		// Fallback to sending a basic SERVFAIL if serialization of the primary response fails.
-		errorMsg := buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
+		errorMsg := buildErrorResponse(requestMsg.Header, requestMsg.Questions, rCodeServFail)
 		responseBytes, _ = errorMsg.MarshalBinary()
 		if len(responseBytes) > 0 {
 			_, writeErr := s.listener.WriteToUDP(responseBytes, clientAddr)
