@@ -18,13 +18,27 @@ func parseHeader(buffer []byte) (DNSHeader, error) {
 	var header DNSHeader
 	var flags1, flags2 uint8
 
-	_ = binary.Read(r, binary.BigEndian, &header.ID)
-	_ = binary.Read(r, binary.BigEndian, &flags1)
-	_ = binary.Read(r, binary.BigEndian, &flags2)
-	_ = binary.Read(r, binary.BigEndian, &header.QDCOUNT)
-	_ = binary.Read(r, binary.BigEndian, &header.ANCOUNT)
-	_ = binary.Read(r, binary.BigEndian, &header.NSCOUNT)
-	_ = binary.Read(r, binary.BigEndian, &header.ARCOUNT)
+	if err := binary.Read(r, binary.BigEndian, &header.ID); err != nil {
+		return DNSHeader{}, fmt.Errorf("failed to read header ID: %w", err)
+	}
+	if err := binary.Read(r, binary.BigEndian, &flags1); err != nil {
+		return DNSHeader{}, fmt.Errorf("failed to read flags1: %w", err)
+	}
+	if err := binary.Read(r, binary.BigEndian, &flags2); err != nil {
+		return DNSHeader{}, fmt.Errorf("failed to read flags2: %w", err)
+	}
+	if err := binary.Read(r, binary.BigEndian, &header.QDCOUNT); err != nil {
+		return DNSHeader{}, fmt.Errorf("failed to read header QDCOUNT: %w", err)
+	}
+	if err := binary.Read(r, binary.BigEndian, &header.ANCOUNT); err != nil {
+		return DNSHeader{}, fmt.Errorf("failed to read header ANCOUNT: %w", err)
+	}
+	if err := binary.Read(r, binary.BigEndian, &header.NSCOUNT); err != nil {
+		return DNSHeader{}, fmt.Errorf("failed to read header NSCOUNT: %w", err)
+	}
+	if err := binary.Read(r, binary.BigEndian, &header.ARCOUNT); err != nil {
+		return DNSHeader{}, fmt.Errorf("failed to read header ARCOUNT: %w", err)
+	}
 
 	header.QR = flags1 >> 7
 	header.OPCODE = (flags1 >> 3) & 0x0F
@@ -99,7 +113,7 @@ func parseDomainName(r *bytes.Reader, fullMessage []byte) (string, error) {
 				return "", fmt.Errorf("following pointer to offset %d: %w", pointerVal, err)
 			}
 			labels = append(labels, pointedName)
-			goto EndParseDomainName // Using goto to break out after pointer successfully resolved
+			break
 		}
 
 		labelLength := int(lengthByte)
@@ -122,7 +136,6 @@ func parseDomainName(r *bytes.Reader, fullMessage []byte) (string, error) {
 		return "", errMaxRecursionReached
 	}
 
-EndParseDomainName:
 	if len(labels) == 0 {
 		return ".", nil
 	}
