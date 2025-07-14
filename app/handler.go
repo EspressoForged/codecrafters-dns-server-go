@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"time"
 )
@@ -104,7 +105,7 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 
 		reqBytes, err := singleQuestionMsg.MarshalBinary()
 		if err != nil {
-			fmt.Printf("Error serializing individual question '%s': %v. Skipping.\n", question.Name, err)
+			log.Printf("Error serializing individual question '%s': %v. Skipping.", question.Name, err)
 			continue
 		}
 
@@ -121,7 +122,7 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 		n, err := conn.Read(responseBuffer)
 		if err != nil {
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				fmt.Printf("Timeout reading response for question '%s'. Skipping.\n", question.Name)
+				log.Printf("Timeout reading response for question '%s'. Skipping.", question.Name)
 				continue
 			}
 			return DNSMessage{}, fmt.Errorf("read from upstream for question '%s': %w", question.Name, err)
@@ -129,7 +130,7 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 
 		var upstreamResponse DNSMessage
 		if err := upstreamResponse.UnmarshalBinary(responseBuffer[:n]); err != nil {
-			fmt.Printf("Warning: Failed to unmarshal response for question '%s': %v. Skipping.\n", question.Name, err)
+			log.Printf("Warning: Failed to unmarshal response for question '%s': %v. Skipping.", question.Name, err)
 			continue
 		}
 

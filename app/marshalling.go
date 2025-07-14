@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"log"
 )
 
 // --- Serialize methods for individual DNS components ---
@@ -97,8 +98,7 @@ func (m *DNSMessage) UnmarshalBinary(data []byte) error {
 	}
 
 	if m.Header.TC == 1 {
-		// Note: This should be converted to log.Println in a later refactoring step.
-		fmt.Println("Warning: Received truncated message (TC flag set in header)")
+		log.Println("Warning: Received truncated message (TC flag set in header)")
 	}
 
 	reader := bytes.NewReader(data[headerSize:])

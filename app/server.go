@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/binary"
-	"fmt"
+	"log"
 	"net"
 )
 
@@ -26,19 +26,19 @@ func NewServer(listenAddr, resolverAddr string) *Server {
 func (s *Server) Run() error {
 	udpAddr, err := net.ResolveUDPAddr("udp", s.listenAddr)
 	if err != nil {
-		return fmt.Errorf("failed to resolve UDP address: %w", err)
+		log.Fatalf("failed to resolve UDP address: %v", err)
 	}
 
 	udpConn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
-		return fmt.Errorf("failed to bind to address: %w", err)
+		log.Fatalf("failed to bind to address: %v", err)
 	}
 	defer udpConn.Close()
 	s.listener = udpConn // Store the listener for use in handlers
 
-	fmt.Printf("DNS Server listening on %s\n", s.listenAddr)
+	log.Printf("DNS Server listening on %s", s.listenAddr)
 	if s.resolverAddr != "" {
-		fmt.Printf("Forwarding enabled to: %s\n", s.resolverAddr)
+		log.Printf("Forwarding enabled to: %s", s.resolverAddr)
 	}
 
 	buf := make([]byte, defaultBufferSize)
@@ -47,7 +47,7 @@ func (s *Server) Run() error {
 	for {
 		size, source, err := s.listener.ReadFromUDP(buf)
 		if err != nil {
-			fmt.Printf("Error receiving data (continuing): %v\n", err)
+			log.Printf("Error receiving data (continuing): %v", err)
 			continue
 		}
 
@@ -61,11 +61,11 @@ func (s *Server) Run() error {
 
 // handleConnection is the entry point for a new goroutine that processes a single DNS query.
 func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
-	fmt.Printf("Handling request from %s concurrently\n", clientAddr)
+	log.Printf("Handling request from %s concurrently", clientAddr)
 
 	var requestMsg DNSMessage
 	if err := requestMsg.UnmarshalBinary(requestData); err != nil {
-		fmt.Printf("Error parsing request from %s: %v\n", clientAddr, err)
+		log.Printf("Error parsing request from %s: %v", clientAddr, err)
 
 		respHeader := DNSHeader{}
 		if len(requestData) >= 2 {
@@ -80,13 +80,13 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 		errorMsg := buildErrorResponse(respHeader, nil, RCodeFormErr)
 		responseBytes, serErr := errorMsg.MarshalBinary()
 		if serErr != nil {
-			fmt.Printf("Error serializing FORMERR response for %s: %v\n", clientAddr, serErr)
+			log.Printf("Error serializing FORMERR response for %s: %v", clientAddr, serErr)
 			return
 		}
 
 		_, writeErr := s.listener.WriteToUDP(responseBytes, clientAddr)
 		if writeErr != nil {
-			fmt.Printf("Failed to send FORMERR response to %s: %v\n", clientAddr, writeErr)
+			log.Printf("Failed to send FORMERR response to %s: %v", clientAddr, writeErr)
 		}
 		return
 	}
@@ -98,8 +98,7 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 	if s.resolverAddr != "" {
 		responseMsg, processingError = handleForwardRequest(requestMsg, s.resolverAddr)
 		if processingError != nil {
-			fmt.Printf("Error during forwarding: %v\n", processingError)
-			// The call to buildErrorResponse now correctly uses the RCodeServFail constant of type RCode.
+			log.Printf("Error during forwarding: %v", processingError)
 			responseMsg = buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
 		}
 	} else {
@@ -108,14 +107,14 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 
 	responseBytes, err := responseMsg.MarshalBinary()
 	if err != nil {
-		fmt.Printf("Error serializing final response for %s: %v\n", clientAddr, err)
+		log.Printf("Error serializing final response for %s: %v", clientAddr, err)
 		// Fallback to sending a basic SERVFAIL if serialization of the primary response fails.
 		errorMsg := buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
 		responseBytes, _ = errorMsg.MarshalBinary()
 		if len(responseBytes) > 0 {
 			_, writeErr := s.listener.WriteToUDP(responseBytes, clientAddr)
 			if writeErr != nil {
-				fmt.Printf("Failed to send fallback SERVFAIL to %s: %v\n", clientAddr, writeErr)
+				log.Printf("Failed to send fallback SERVFAIL to %s: %v", clientAddr, writeErr)
 			}
 		}
 		return
@@ -123,6 +122,6 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 
 	_, err = s.listener.WriteToUDP(responseBytes, clientAddr)
 	if err != nil {
-		fmt.Printf("Failed to send response to %s: %v\n", clientAddr, err)
+		log.Printf("Failed to send response to %s: %v", clientAddr, err)
 	}
 }

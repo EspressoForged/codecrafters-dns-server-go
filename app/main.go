@@ -2,12 +2,11 @@ package main
 
 import (
 	"flag"
-	"fmt"
-	"os"
+	"log"
 )
 
 func main() {
-	fmt.Println("Logs from your program will appear here!")
+	log.Println("Starting DNS Server...")
 
 	resolverAddr := flag.String("resolver", "", "Address of the upstream DNS resolver (e.g., 8.8.8.8:53)")
 	flag.Parse()
@@ -15,7 +14,6 @@ func main() {
 	server := NewServer(serverListenAddress, *resolverAddr)
 
 	if err := server.Run(); err != nil {
-		fmt.Printf("Fatal: Server runtime error: %v\n", err)
-		os.Exit(1)
+		log.Fatalf("Fatal: Server runtime error: %v", err)
 	}
 }
