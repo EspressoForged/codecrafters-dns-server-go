@@ -48,8 +48,7 @@ type DNSResourceRecord struct {
 	Class DNSClass      // Class specifies the class of the data in the RDATA field (e.g., IN).
 	TTL   uint32        // TTL (Time To Live) is a 32-bit unsigned integer that specifies the time interval (in seconds)
 	// that the resource record may be cached before it should be discarded.
-	RDLength uint16 // RDLength is an unsigned 16-bit integer that specifies the length in octets of the RDATA field.
-	RData    []byte // RData is a variable-length string of octets that describes the resource.
+	RData []byte // RData is a variable-length string of octets that describes the resource.
 	// The format of this information varies according to the TYPE and CLASS of the resource record.
 }
 

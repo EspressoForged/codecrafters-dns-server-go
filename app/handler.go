@@ -152,12 +152,11 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 // handleQuestion creates a single hardcoded A record for a given question.
 func handleQuestion(question DNSQuestion) DNSResourceRecord {
 	return DNSResourceRecord{
-		Name:     question.Name,
-		Type:     typeA,
-		Class:    classIN,
-		TTL:      defaultTTL,
-		RDLength: uint16(len(hardcodedRData)),
-		RData:    hardcodedRData,
+		Name:  question.Name,
+		Type:  typeA,
+		Class: classIN,
+		TTL:   defaultTTL,
+		RData: hardcodedRData,
 	}
 }
 

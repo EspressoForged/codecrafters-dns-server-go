@@ -212,12 +212,11 @@ func parseResourceRecords(r *bytes.Reader, fullMessage []byte, numRecords uint16
 
 		// Cast the raw values to our custom types when creating the struct.
 		records = append(records, DNSResourceRecord{
-			Name:     rrName,
-			Type:     DNSRecordType(rrType),
-			Class:    DNSClass(rrClass),
-			TTL:      rrTTL,
-			RDLength: rrRDLength,
-			RData:    rrRData,
+			Name:  rrName,
+			Type:  DNSRecordType(rrType),
+			Class: DNSClass(rrClass),
+			TTL:   rrTTL,
+			RData: rrRData,
 		})
 	}
 	return records, nil
