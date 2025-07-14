@@ -6,7 +6,7 @@ import (
 	"net"
 )
 
-// Server encapsulates all the logic for the DNS server.
+// Server encapsulates all the logic and state for the DNS server.
 type Server struct {
 	listenAddr   string
 	resolverAddr string
@@ -21,6 +21,8 @@ func NewServer(listenAddr, resolverAddr string) *Server {
 	}
 }
 
+// Run starts the DNS server, listening for and handling incoming requests.
+// This function blocks until a critical error occurs.
 func (s *Server) Run() error {
 	udpAddr, err := net.ResolveUDPAddr("udp", s.listenAddr)
 	if err != nil {
@@ -32,7 +34,7 @@ func (s *Server) Run() error {
 		return fmt.Errorf("failed to bind to address: %w", err)
 	}
 	defer udpConn.Close()
-	s.listener = udpConn
+	s.listener = udpConn // Store the listener for use in handlers
 
 	fmt.Printf("DNS Server listening on %s\n", s.listenAddr)
 	if s.resolverAddr != "" {
@@ -57,6 +59,7 @@ func (s *Server) Run() error {
 	}
 }
 
+// handleConnection is the entry point for a new goroutine that processes a single DNS query.
 func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 	fmt.Printf("Handling request from %s concurrently\n", clientAddr)
 
@@ -73,6 +76,7 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 			respHeader.RD = requestMsg.Header.RD
 		}
 
+		// The call to buildErrorResponse now correctly uses the RCodeFormErr constant of type RCode.
 		errorMsg := buildErrorResponse(respHeader, nil, RCodeFormErr)
 		responseBytes, serErr := errorMsg.MarshalBinary()
 		if serErr != nil {
@@ -90,11 +94,12 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 	var responseMsg DNSMessage
 	var processingError error
 
-	// Decide whether to forward the request or handle it locally.
+	// Decide whether to forward the request or handle it locally using the server's configuration.
 	if s.resolverAddr != "" {
 		responseMsg, processingError = handleForwardRequest(requestMsg, s.resolverAddr)
 		if processingError != nil {
 			fmt.Printf("Error during forwarding: %v\n", processingError)
+			// The call to buildErrorResponse now correctly uses the RCodeServFail constant of type RCode.
 			responseMsg = buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
 		}
 	} else {
@@ -104,7 +109,7 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 	responseBytes, err := responseMsg.MarshalBinary()
 	if err != nil {
 		fmt.Printf("Error serializing final response for %s: %v\n", clientAddr, err)
-		// Try to send a basic SERVFAIL if serialization of the main response fails.
+		// Fallback to sending a basic SERVFAIL if serialization of the primary response fails.
 		errorMsg := buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail)
 		responseBytes, _ = errorMsg.MarshalBinary()
 		if len(responseBytes) > 0 {

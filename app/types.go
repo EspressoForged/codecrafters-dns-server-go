@@ -21,7 +21,7 @@ type DNSHeader struct {
 	RA uint8 // RA (Recursion Available) is a 1-bit field set or cleared in a response
 	// to denote whether recursive query support is available in the name server.
 	Z     uint8 // Z is a 3-bit field reserved for future use. Must be zero in all queries and responses.
-	RCODE uint8 // RCODE is a 4-bit response code field. Set as part of responses.
+	RCODE RCode // RCODE is a 4-bit response code field. Set as part of responses.
 	// (e.g., 0 for NoError, 3 for NXDomain).
 
 	QDCOUNT uint16 // QDCOUNT is an unsigned 16-bit integer specifying the number of entries in the question section.
@@ -36,17 +36,17 @@ type DNSQuestion struct {
 	Name string // Name (QNAME) is a domain name represented as a sequence of labels, where each label
 	// consists of a length octet followed by that number of octets. The domain name
 	// terminates with the zero length octet for the null label of the root.
-	Type  uint16 // Type (QTYPE) is a two-octet code which specifies the type of the query (e.g., A, AAAA, MX).
-	Class uint16 // Class (QCLASS) is a two-octet code that specifies the class of the query (e.g., IN for Internet).
+	Type  DNSRecordType // Type (QTYPE) is a two-octet code which specifies the type of the query (e.g., A, AAAA, MX).
+	Class DNSClass      // Class (QCLASS) is a two-octet code that specifies the class of the query (e.g., IN for Internet).
 }
 
 // DNSResourceRecord defines the structure of an answer, authority, or additional record in a DNS message.
 // These records carry the data requested or related information.
 type DNSResourceRecord struct {
-	Name  string // Name is the domain name to which this resource record pertains.
-	Type  uint16 // Type specifies the meaning of the data in the RDATA field (e.g., A, MX).
-	Class uint16 // Class specifies the class of the data in the RDATA field (e.g., IN).
-	TTL   uint32 // TTL (Time To Live) is a 32-bit unsigned integer that specifies the time interval (in seconds)
+	Name  string        // Name is the domain name to which this resource record pertains.
+	Type  DNSRecordType // Type specifies the meaning of the data in the RDATA field (e.g., A, MX).
+	Class DNSClass      // Class specifies the class of the data in the RDATA field (e.g., IN).
+	TTL   uint32        // TTL (Time To Live) is a 32-bit unsigned integer that specifies the time interval (in seconds)
 	// that the resource record may be cached before it should be discarded.
 	RDLength uint16 // RDLength is an unsigned 16-bit integer that specifies the length in octets of the RDATA field.
 	RData    []byte // RData is a variable-length string of octets that describes the resource.

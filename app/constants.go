@@ -5,34 +5,45 @@ import (
 	"time"
 )
 
+// --- DNS Protocol Types ---
+
+// DNSRecordType defines the type of a DNS record or query.
+type DNSRecordType uint16
+
+// DNSClass defines the class of a DNS record or query.
+type DNSClass uint16
+
+// RCode represents the response code in a DNS header, indicating query status.
+type RCode uint8
+
 // --- DNS Protocol Constants ---
 
-// HEADER_SIZE is the fixed size of the DNS header in bytes.
-const HEADER_SIZE uint16 = 12
-
-// UDP_ADDRESS is a legacy default listen address, consider using serverListenAddress for clarity.
-const UDP_ADDRESS string = "127.0.0.1:2053"
+// headerSize is the fixed size of the DNS header in bytes.
+const headerSize uint16 = 12
 
 // defaultBufferSize is the standard buffer size for UDP DNS messages.
 const defaultBufferSize int = 512
 
-// --- DNS Record Type Constants (QTYPE and TYPE fields) ---
-// These specify the type of a DNS record or query.
+// --- DNS Record Type and Class Constants ---
+
+// DNS Record Type constants.
 const (
-	dnsTypeA   uint16 = 1 // A host address (IPv4)
-	dnsClassIN uint16 = 1 // INternet class (the most common class)
-	// Other common types could be added here (e.g., dnsTypeAAAA, dnsTypeMX, dnsTypeCNAME, etc.)
+	TypeA DNSRecordType = 1 // A host address (IPv4)
+)
+
+// DNS Class constants.
+const (
+	ClassIN DNSClass = 1 // INternet class (the most common class)
 )
 
 // --- RCODE (Response Code) Constants ---
 // These codes indicate the status of a DNS query response.
 const (
-	RCodeNoError        uint8 = 0 // No error condition.
-	RCodeFormErr        uint8 = 1 // Format error: The name server was unable to interpret the query.
-	RCodeServFail       uint8 = 2 // Server failure: The name server was unable to process this query due to a problem with the name server.
-	RCodeNxDomain       uint8 = 3 // Name Error: The domain name referenced in the query does not exist. (Meaningful for authoritative servers).
-	RCodeNotImplemented uint8 = 4 // Not Implemented: The name server does not support the requested kind of query.
-	// RCodeRefused uint8 = 5 // Refused: Policy reasons. (Not currently used by this server)
+	RCodeNoError        RCode = 0 // No error condition.
+	RCodeFormErr        RCode = 1 // Format error: The name server was unable to interpret the query.
+	RCodeServFail       RCode = 2 // Server failure: The name server was unable to process this query due to a problem with the name server.
+	RCodeNxDomain       RCode = 3 // Name Error: The domain name referenced in the query does not exist. (Meaningful for authoritative servers).
+	RCodeNotImplemented RCode = 4 // Not Implemented: The name server does not support the requested kind of query.
 )
 
 // --- Other DNS Protocol Values ---
@@ -51,7 +62,6 @@ const domainNamePointerMask byte = 0xC0
 const maxLabelLength int = 63
 
 // maxDomainNameLength is the maximum total length of a domain name string representation (e.g., "www.example.com").
-// The wire format has a limit of 255 octets for the entire name, including length bytes and terminator.
 const maxDomainNameLength int = 255
 
 // maxDNSRecursionDepth is an arbitrary limit to prevent infinite loops when parsing domain name pointers.
@@ -68,11 +78,9 @@ const serverListenAddress = "127.0.0.1:2053"
 // --- Global Variables ---
 
 // hardcodedRData is example RData for an A record, typically pointing to a well-known IP like Google DNS.
-// Used for the simple local A record responses.
 var hardcodedRData = []byte{8, 8, 8, 8}
 
 // Pre-defined error variables for common parsing and validation issues.
-// These can be used with errors.Is() for specific error checking.
 var (
 	// errBufferTooShort indicates that an input buffer was shorter than expected for a given operation.
 	errBufferTooShort = errors.New("buffer too short")

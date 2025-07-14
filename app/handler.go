@@ -4,52 +4,44 @@ import (
 	"fmt"
 	"net"
 	"time"
-	// This file primarily uses types and constants defined in other files of package main
 )
 
 // handleRequest processes an incoming DNSMessage locally.
-// For this basic server, it only generates a hardcoded A record response
-// for A IN queries and returns RCodeNotImplemented or RCodeNoError otherwise.
-// It does not perform any recursive resolution itself.
+// It generates a hardcoded A record response for standard A IN queries.
 func handleRequest(requestMsg DNSMessage) DNSMessage {
-	answers := []DNSResourceRecord{} // Slice to hold any generated answer RRs.
+	answers := []DNSResourceRecord{}
 
-	// Iterate through questions in the request.
+	// This server only provides a hardcoded answer for A IN queries.
+	// The comparison is now against the strongly-typed constants.
 	for _, q := range requestMsg.Questions {
-		// This server only provides a hardcoded answer for A IN queries.
-		if q.Type == dnsTypeA && q.Class == dnsClassIN {
-			answers = append(answers, handleQuestion(q)) // Generate the A record.
+		if q.Type == TypeA && q.Class == ClassIN {
+			answers = append(answers, handleQuestion(q))
 		}
 	}
 
-	var rCode uint8
-	// If the original request had a non-standard OPCODE, this server cannot handle it.
+	var rCode RCode
 	if requestMsg.Header.OPCODE != 0 { // OpCodeQuery (standard query) is 0.
 		rCode = RCodeNotImplemented
 	} else {
-		// For standard queries:
-		// If questions were asked but no answers generated (e.g., for unhandled types like AAAA),
-		// this server, not being authoritative, should still return NoError.
-		// An authoritative server might return NxDomain if the name doesn't exist.
+		// For a simple, non-authoritative server, we return NoError even if we didn't generate answers.
 		rCode = RCodeNoError
 	}
 
 	responseHdr := buildResponseHeader(
-		requestMsg.Header,    // Base the response on the request's header.
-		rCode,                // The determined response code.
-		uint16(len(answers)), // ANCOUNT: Number of answer RRs.
-		0,                    // NSCOUNT: No authority records in this simple response.
-		0,                    // ARCOUNT: No additional records.
-		0,                    // AA (Authoritative Answer): This server is not authoritative.
-		0,                    // RA (Recursion Available): Recursion is not available for local handling.
-		0,                    // TC (Truncation): Message is not truncated.
+		requestMsg.Header,
+		rCode,
+		uint16(len(answers)), // ANCOUNT
+		0,                    // NSCOUNT
+		0,                    // ARCOUNT
+		0,                    // AA (Authoritative Answer)
+		0,                    // RA (Recursion Available)
+		0,                    // TC (Truncation)
 	)
 
-	return DNSMessage{ // Type from types.go
+	return DNSMessage{
 		Header:    responseHdr,
-		Questions: requestMsg.Questions, // Echo the original questions back.
+		Questions: requestMsg.Questions,
 		Answers:   answers,
-		// Authorities and Additionals slices are empty for this simple local response.
 	}
 }
 
@@ -57,6 +49,7 @@ func handleRequest(requestMsg DNSMessage) DNSMessage {
 // It handles standard single-question queries efficiently and uses an iterative
 // approach for non-standard multi-question queries to satisfy specific test cases.
 func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (DNSMessage, error) {
+	// Standard, efficient path for the vast majority of real-world queries.
 	if requestMsg.Header.QDCOUNT <= 1 {
 		requestBytes, err := requestMsg.MarshalBinary()
 		if err != nil {
@@ -93,9 +86,7 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 	}
 
 	// --- Special handling for multi-question queries (QDCOUNT > 1) ---
-
 	allAnswers := []DNSResourceRecord{}
-	// Connect once for all subsequent queries.
 	conn, err := net.DialTimeout("udp", upstreamResolverAddr, defaultTimeout)
 	if err != nil {
 		return DNSMessage{}, fmt.Errorf("dial upstream for multi-question: %w", err)
@@ -105,22 +96,18 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 	responseBuffer := make([]byte, defaultBufferSize)
 
 	for _, question := range requestMsg.Questions {
-		// Create a new DNSMessage for each question individually.
 		singleQuestionMsg := DNSMessage{
-			Header:    requestMsg.Header, // Use original header for ID, etc.
+			Header:    requestMsg.Header,
 			Questions: []DNSQuestion{question},
 		}
-		// Set the question count to 1 for this individual query.
 		singleQuestionMsg.Header.QDCOUNT = 1
 
 		reqBytes, err := singleQuestionMsg.MarshalBinary()
 		if err != nil {
-			// Log this but continue, one bad question shouldn't stop the others.
 			fmt.Printf("Error serializing individual question '%s': %v. Skipping.\n", question.Name, err)
 			continue
 		}
 
-		// Send the individual request.
 		if err := conn.SetWriteDeadline(time.Now().Add(defaultTimeout)); err != nil {
 			return DNSMessage{}, fmt.Errorf("set write deadline for question '%s': %w", question.Name, err)
 		}
@@ -128,7 +115,6 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 			return DNSMessage{}, fmt.Errorf("write to upstream for question '%s': %w", question.Name, err)
 		}
 
-		// Read the individual response.
 		if err := conn.SetReadDeadline(time.Now().Add(defaultTimeout)); err != nil {
 			return DNSMessage{}, fmt.Errorf("set read deadline for question '%s': %w", question.Name, err)
 		}
@@ -147,16 +133,13 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 			continue
 		}
 
-		// Aggregate the answers.
 		allAnswers = append(allAnswers, upstreamResponse.Answers...)
 	}
 
-	// Build the final aggregated response message.
 	finalResponse := DNSMessage{
-		Header:    requestMsg.Header,    // Use original header for ID, OPCODE, etc.
-		Questions: requestMsg.Questions, // Echo all original questions.
+		Header:    requestMsg.Header,
+		Questions: requestMsg.Questions,
 		Answers:   allAnswers,
-		// Authorities and Additionals could also be aggregated if needed.
 	}
 	finalResponse.Header.QR = 1
 	finalResponse.Header.ANCOUNT = uint16(len(allAnswers))
@@ -165,56 +148,45 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 	return finalResponse, nil
 }
 
-// handleQuestion creates a single DNSResourceRecord for a given A IN question.
-// This is a helper function primarily used by handleRequest for local resolution.
-// It returns a hardcoded A record.
+// handleQuestion creates a single hardcoded A record for a given question.
 func handleQuestion(question DNSQuestion) DNSResourceRecord {
 	return DNSResourceRecord{
 		Name:     question.Name,
-		Type:     dnsTypeA,
-		Class:    dnsClassIN,
+		Type:     TypeA,
+		Class:    ClassIN,
 		TTL:      defaultTTL,
 		RDLength: uint16(len(hardcodedRData)),
 		RData:    hardcodedRData,
 	}
 }
 
-// buildResponseHeader is a utility function to construct a DNSHeader for responses.
-// It centralizes the logic for setting common response header fields.
-// - requestHeader: The header from the original client request, used for ID, OPCODE, RD, QDCOUNT.
-// - rcode: The Response Code for this response.
-// - anCount, nsCount, arCount: Counts for the Answer, Authority, and Additional sections.
-// - aaFlag, raFlag, tcFlag: Specific flags (Authoritative, Recursion Available, Truncated).
-func buildResponseHeader(requestHeader DNSHeader, rcode uint8, anCount, nsCount, arCount uint16, aaFlag, raFlag, tcFlag uint8) DNSHeader {
+// buildResponseHeader is a utility to construct a DNSHeader for responses.
+// It now accepts the strongly-typed RCode.
+func buildResponseHeader(requestHeader DNSHeader, rcode RCode, anCount, nsCount, arCount uint16, aaFlag, raFlag, tcFlag uint8) DNSHeader {
 	return DNSHeader{
-		ID:      requestHeader.ID,      // Echo the ID from the request.
-		QR:      1,                     // This is a response.
-		OPCODE:  requestHeader.OPCODE,  // Echo OPCODE from request.
-		AA:      aaFlag,                // Authoritative Answer flag.
-		TC:      tcFlag,                // Truncation flag.
-		RD:      requestHeader.RD,      // Echo Recursion Desired from request.
-		RA:      raFlag,                // Recursion Available flag.
-		Z:       0,                     // Reserved, must be zero.
-		RCODE:   rcode,                 // The specified response code.
-		QDCOUNT: requestHeader.QDCOUNT, // Echo question count from request.
-		ANCOUNT: anCount,               // Number of records in the Answer section.
-		NSCOUNT: nsCount,               // Number of records in the Authority section.
-		ARCOUNT: arCount,               // Number of records in the Additional section.
+		ID:      requestHeader.ID,
+		QR:      1,
+		OPCODE:  requestHeader.OPCODE,
+		AA:      aaFlag,
+		TC:      tcFlag,
+		RD:      requestHeader.RD,
+		RA:      raFlag,
+		Z:       0,
+		RCODE:   rcode,
+		QDCOUNT: requestHeader.QDCOUNT,
+		ANCOUNT: anCount,
+		NSCOUNT: nsCount,
+		ARCOUNT: arCount,
 	}
 }
 
-// buildErrorResponse creates a complete DNSMessage for sending error responses (e.g., FORMERR, SERVFAIL).
-// - requestHeader: The header from the original client request (or a minimal one if parsing failed early).
-// - questions: The original questions, to be echoed back if available and appropriate.
-// - rcode: The specific error RCODE to set in the response.
-func buildErrorResponse(requestHeader DNSHeader, questions []DNSQuestion, rcode uint8) DNSMessage {
-	// Ensure questions slice is not nil, even if empty.
+// buildErrorResponse creates a complete DNSMessage for sending error responses.
+// It now accepts the strongly-typed RCode.
+func buildErrorResponse(requestHeader DNSHeader, questions []DNSQuestion, rcode RCode) DNSMessage {
 	if questions == nil {
 		questions = []DNSQuestion{}
 	}
 
-	// Use the helper to construct the error response header.
-	// For errors, AA, RA, TC are typically 0, and record counts are 0.
 	errorHdr := buildResponseHeader(
 		requestHeader,
 		rcode,
@@ -230,6 +202,5 @@ func buildErrorResponse(requestHeader DNSHeader, questions []DNSQuestion, rcode 
 	return DNSMessage{
 		Header:    errorHdr,
 		Questions: questions,
-		// Answers, Authorities, and Additionals sections are empty for error responses.
 	}
 }
