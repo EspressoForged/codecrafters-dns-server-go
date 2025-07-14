@@ -144,11 +144,12 @@ func main() {
 			// Decide whether to forward the request or handle it locally.
 			if currentResolverAddr != "" && currentResolverAddr != serverListenAddress {
 				// fmt.Printf("Forwarding request (ID: %d) for %s to %s (goroutine)\n", requestMsg.Header.ID, firstQuestionName, currentResolverAddr)
-				responseMsg, processingError = handleForwardRequest(requestMsg, currentResolverAddr) // Func from handler.go
+				responseMsg, processingError = handleForwardRequest(requestMsg, currentResolverAddr)
 				if processingError != nil {
-					// If forwarding fails, log the error and prepare a SERVFAIL response.
-					fmt.Printf("Error forwarding request (ID: %d) for %s: %v (goroutine)\n", requestMsg.Header.ID, firstQuestionName, processingError)
-					responseMsg = buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail) // Func from handler.go
+					// If forwarding failed critically (e.g., timeout, network error),
+					// log the error and build a standard SERVFAIL response to send to the client.
+					fmt.Printf("Error during forwarding: %v\n", processingError)                             // Replace with log.Printf in Checkpoint 4
+					responseMsg = buildErrorResponse(requestMsg.Header, requestMsg.Questions, RCodeServFail) // Constant from constants.go
 				}
 			} else {
 				// fmt.Printf("Handling request (ID: %d) for %s locally (goroutine)\n", requestMsg.Header.ID, firstQuestionName)
