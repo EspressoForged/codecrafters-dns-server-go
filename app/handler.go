@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"time"
 )
@@ -49,7 +49,7 @@ func handleRequest(requestMsg DNSMessage) DNSMessage {
 // handleForwardRequest forwards a DNSMessage to an upstream resolver.
 // It handles standard single-question queries efficiently and uses an iterative
 // approach for non-standard multi-question queries to satisfy specific test cases.
-func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (DNSMessage, error) {
+func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string, logger *slog.Logger) (DNSMessage, error) {
 	// Standard, efficient path for the vast majority of real-world queries.
 	if requestMsg.Header.QDCOUNT <= 1 {
 		requestBytes, err := requestMsg.MarshalBinary()
@@ -105,7 +105,7 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 
 		reqBytes, err := singleQuestionMsg.MarshalBinary()
 		if err != nil {
-			log.Printf("Error serializing individual question '%s': %v. Skipping.", question.Name, err)
+			logger.Warn("Error serializing individual question", "question_name", question.Name, "error", err)
 			continue
 		}
 
@@ -122,7 +122,7 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 		n, err := conn.Read(responseBuffer)
 		if err != nil {
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				log.Printf("Timeout reading response for question '%s'. Skipping.", question.Name)
+				logger.Warn("Timeout reading response for question.", "question_name", question.Name)
 				continue
 			}
 			return DNSMessage{}, fmt.Errorf("read from upstream for question '%s': %w", question.Name, err)
@@ -130,7 +130,7 @@ func handleForwardRequest(requestMsg DNSMessage, upstreamResolverAddr string) (D
 
 		var upstreamResponse DNSMessage
 		if err := upstreamResponse.UnmarshalBinary(responseBuffer[:n]); err != nil {
-			log.Printf("Warning: Failed to unmarshal response for question '%s': %v. Skipping.", question.Name, err)
+			logger.Warn("Warning: Failed to unmarshal response for question", "question_name", question.Name, "error", err)
 			continue
 		}
 

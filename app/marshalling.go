@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"log"
 )
 
 // serializeResourceRecords is a helper to serialize a slice of RRs into a buffer.
@@ -108,10 +107,6 @@ func (m *DNSMessage) UnmarshalBinary(data []byte) error {
 	m.Header, err = parseHeader(data)
 	if err != nil {
 		return fmt.Errorf("parsing header: %w", err)
-	}
-
-	if m.Header.TC == 1 {
-		log.Println("Warning: Received truncated message (TC flag set in header)")
 	}
 
 	reader := bytes.NewReader(data[headerSize:])
