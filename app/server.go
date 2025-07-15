@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 )
 
 // Server encapsulates all the logic and state for the DNS server.
@@ -14,16 +15,27 @@ type Server struct {
 	resolverAddr string
 	listener     *net.UDPConn
 	logger       *slog.Logger
-	//bufferPool   *sync.Pool // <-- Placeholder for Checkpoint 3
+	bufferPool   *sync.Pool
 }
 
 // NewServer creates and initializes a new DNS server instance.
 func NewServer(listenAddr, resolverAddr string, logger *slog.Logger) *Server {
-	return &Server{
+	s := &Server{
 		listenAddr:   listenAddr,
 		resolverAddr: resolverAddr,
 		logger:       logger,
 	}
+
+	// Initialize the buffer pool.
+	s.bufferPool = &sync.Pool{
+		New: func() any {
+			// Allocate a buffer of the default size.
+			b := make([]byte, defaultBufferSize)
+			return &b
+		},
+	}
+
+	return s
 }
 
 // Run starts the DNS server, listening for and handling incoming requests.
@@ -45,7 +57,8 @@ func (s *Server) Run(ctx context.Context) error { // <-- Accept context
 		s.logger.Info("Forwarding enabled to: ", "address", s.resolverAddr)
 	}
 
-	buf := make([]byte, defaultBufferSize)
+	bufPtr := s.bufferPool.Get().(*[]byte)
+	buf := *bufPtr
 
 	// Main server loop
 	for {
@@ -53,6 +66,8 @@ func (s *Server) Run(ctx context.Context) error { // <-- Accept context
 		// but simply closing the listener from another goroutine is the most direct way to unblock ReadFromUDP.
 		size, source, err := s.listener.ReadFromUDP(buf)
 		if err != nil {
+			s.bufferPool.Put(bufPtr)
+
 			// When Shutdown() closes the listener, ReadFromUDP will return an error.
 			// We check if the context is done to determine if this was an intentional shutdown.
 			select {
@@ -66,10 +81,7 @@ func (s *Server) Run(ctx context.Context) error { // <-- Accept context
 			}
 		}
 
-		requestData := make([]byte, size)
-		copy(requestData, buf[:size])
-
-		go s.handleConnection(source, requestData)
+		go s.handleConnection(source, buf[:size], bufPtr)
 	}
 }
 
@@ -83,10 +95,10 @@ func (s *Server) Shutdown() error {
 }
 
 // handleConnection is the entry point for a new goroutine that processes a single DNS query.
-func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
-	// This function's content remains the same as before.
-	// For brevity, it is not repeated here, but it should be present in your file.
-	s.logger.Info("Handling request from %s concurrently", "address", clientAddr)
+func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte, pooledBufferPtr *[]byte) {
+	defer s.bufferPool.Put(pooledBufferPtr)
+
+	s.logger.Info("handling request", "client_addr", clientAddr.String())
 
 	var requestMsg DNSMessage
 	if err := requestMsg.UnmarshalBinary(requestData); err != nil {
@@ -104,9 +116,9 @@ func (s *Server) handleConnection(clientAddr *net.UDPAddr, requestData []byte) {
 	if requestMsg.Header.TC == 1 {
 		s.logger.Warn("Warning: Received truncated message (TC flag set in header)")
 	}
+
 	var responseMsg DNSMessage
 	var processingError error
-
 	if s.resolverAddr != "" {
 		responseMsg, processingError = handleForwardRequest(requestMsg, s.resolverAddr, s.logger)
 		if processingError != nil {

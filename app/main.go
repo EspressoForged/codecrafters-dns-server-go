@@ -46,11 +46,11 @@ func main() {
 			logger.Info("Server exited gracefully.")
 		}
 	case sig := <-stopChan:
-		logger.Info("Shutdown signal received: %v. Shutting down server...", sig)
+		logger.Info("Shutdown signal received", "signal", sig)
 
 		// Trigger the graceful shutdown.
 		if err := server.Shutdown(); err != nil {
-			logger.Error("Error during server shutdown: %v", err)
+			logger.Error("Error during server shutdown", "error", err)
 		}
 
 		// Wait for the server goroutine to exit.
